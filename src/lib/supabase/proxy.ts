@@ -8,6 +8,15 @@ const AUTH_PAGES = ["/login", "/signup"];
 // Refreshes the Supabase session cookie on every request and does optimistic
 // redirects. Real authorization happens again on the server (see lib/auth.ts).
 export async function updateSession(request: NextRequest) {
+  // Safety net: if Supabase falls back to the Site URL (redirect URL not in the
+  // allowlist), the confirmation code lands on "/". Forward it to the callback.
+  const { pathname: path, searchParams } = request.nextUrl;
+  if (path === "/" && (searchParams.has("code") || searchParams.has("token_hash"))) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/auth/callback";
+    return NextResponse.redirect(url);
+  }
+
   let response = NextResponse.next({ request });
 
   if (!hasSupabasePublicEnv()) return response;

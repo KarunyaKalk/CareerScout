@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { getSiteUrl } from "@/lib/site-url";
 
 export type AuthState = { error?: string; message?: string; email?: string };
 
@@ -36,13 +37,14 @@ export async function signup(_prev: AuthState, formData: FormData): Promise<Auth
   const email = String(formData.get("email") ?? "");
   if (!parsed.success) return { error: parsed.error.issues[0].message, email };
 
-  const origin =
-    process.env.NEXT_PUBLIC_SITE_URL ?? (await headers()).get("origin") ?? "";
+  // Must exactly match an entry in Supabase Auth -> URL Configuration -> Redirect URLs,
+  // otherwise Supabase falls back to the Site URL.
+  const siteUrl = getSiteUrl((await headers()).get("origin"));
 
   const supabase = await createClient();
   const { data, error } = await supabase.auth.signUp({
     ...parsed.data,
-    options: { emailRedirectTo: `${origin}/auth/callback` },
+    options: { emailRedirectTo: `${siteUrl}/auth/callback` },
   });
   if (error) return { error: error.message, email };
 
