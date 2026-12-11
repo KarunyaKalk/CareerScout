@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { APPLICATION_STATUSES } from "@/lib/statuses";
 
 // CareerScout MCP server. A fresh instance is created per HTTP request (stateless),
 // bound to the user id resolved from the connector token. Tools NEVER accept a
@@ -10,15 +11,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 // The service-role client is used because the MCP caller has no Supabase session;
 // that makes the explicit user scoping here the security boundary.
 
-export const APPLICATION_STATUSES = [
-  "new",
-  "shortlisted",
-  "applied",
-  "interview",
-  "offer",
-  "rejected",
-  "archived",
-] as const;
+
 
 const JOB_COLUMNS =
   "id, company, title, location, posted_date, source, apply_link, description, track, is_direct_ats, first_seen";

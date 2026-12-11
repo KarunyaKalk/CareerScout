@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:mcp": "node scripts/test-mcp.mjs"
+    "test:mcp": "node scripts/test-mcp.mjs",
+    "test:dashboard": "node scripts/test-dashboard.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

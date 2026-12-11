@@ -65,6 +65,12 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - `src/lib/connectors.ts` — connector tokens: `csk_` + 32 random bytes, SHA-256 hash stored, create/list/revoke/resolve (service role, always user-scoped)
 - `src/lib/mcp/server.ts` — McpServer with the 7 tools, built per request and bound to the token's user id
 - `src/app/api/mcp/route.ts` — Streamable HTTP endpoint (stateless, JSON responses, POST only; Bearer auth; 401 + WWW-Authenticate)
+- `src/lib/jobs.ts` — web data layer (RLS client): `getJobsForUser` (filters + relevance/recency sort), `getTrackedJobs`, `getDashboardStats`
+- `src/lib/statuses.ts` — status list/labels/styles shared by UI, actions and MCP
+- `src/app/dashboard/jobs/` — jobs list, URL-based filters (`role, location, min_score, status, sort`), job card, notes editor, status select, Server Actions `saveJobNotes` / `updateApplicationStatus`
+- `src/app/dashboard/tracker/` — Kanban board (drag-and-drop + per-card status menu, optimistic with rollback)
+- `src/app/dashboard/error.tsx` — error boundary for dashboard pages (`retry` prop)
+- `scripts/test-dashboard.mjs` — functional test calling real Server Actions over HTTP (run against `next start` of the current build; action ids differ in dev)
 - `scripts/test-mcp.mjs` — live end-to-end test (`npm run test:mcp -- <baseUrl>`); creates & deletes 2 temp users
 
 ## MCP rules
@@ -101,7 +107,7 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - [x] Email/password Auth, proxy session refresh, protected dashboard
 - [ ] Job collection + dedupe + GitHub Actions cron
 - [x] MCP server + 7 tools, connector credentials, profile form, Connect Claude page (50/50 live tests; verified with MCP SDK client and Claude Code)
-- [ ] Dashboard (jobs, scores, editable notes, application tracker)
+- [x] Jobs dashboard, editable notes, Kanban tracker, overview stats (52/52 functional tests + 50/50 MCP regression)
 - [ ] Deploy to Vercel
 
 ## Commands
@@ -110,4 +116,5 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - `npm run lint` — ESLint
 - `npx tsc --noEmit` — type check
 - `npm run build` — production build
+- `npm run build && npx next start -p 3124` then `npm run test:dashboard -- http://localhost:3124` — UI + Server Action tests
 - `npm run test:mcp -- http://localhost:3000` — live MCP + isolation tests (needs .env.local with service role key)
