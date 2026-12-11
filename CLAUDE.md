@@ -61,7 +61,19 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - `src/lib/auth.ts` — `requireUser()` DAL; call in every protected page/action/route handler
 - `src/app/(auth)/` — login, signup, Server Actions (`login`, `signup`, `logout`)
 - `src/app/auth/callback/route.ts` — email confirmation handler
-- `src/app/dashboard/` — protected dashboard (placeholder cards)
+- `src/app/dashboard/` — protected dashboard: layout + nav, overview, `profile/` (form + Server Action, RLS), `connect/` (credentials + setup)
+- `src/lib/connectors.ts` — connector tokens: `csk_` + 32 random bytes, SHA-256 hash stored, create/list/revoke/resolve (service role, always user-scoped)
+- `src/lib/mcp/server.ts` — McpServer with the 7 tools, built per request and bound to the token's user id
+- `src/app/api/mcp/route.ts` — Streamable HTTP endpoint (stateless, JSON responses, POST only; Bearer auth; 401 + WWW-Authenticate)
+- `scripts/test-mcp.mjs` — live end-to-end test (`npm run test:mcp -- <baseUrl>`); creates & deletes 2 temp users
+
+## MCP rules
+
+- Tools never take `user_id`; identity comes only from the bearer token. Every query in `server.ts` must filter `.eq("user_id", userId)` (service role bypasses RLS, so this IS the boundary).
+- `submit_scores` overwrites score/notes but keeps status + user_note; omitted cover_note is preserved.
+- Jobs from `source = 'demo_seed'` are returned with `is_demo: true`; Claude is instructed never to present them as real.
+- `refresh_jobs` currently reports collection status only (collection pipeline not built yet).
+- Auth = static bearer token: works in Claude Code (`--header`). Claude.ai / Desktop custom connectors need OAuth → not supported yet.
 
 ## Data & security rules
 
@@ -75,6 +87,10 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 ## Next.js 16 gotchas (Cache Components is ON)
 
 - Reading `cookies()`/session must be inside a `<Suspense>` boundary; pages are prerendered by default.
+- Supabase Auth reads the clock, so `lib/supabase/server.ts` calls `await io()` after `cookies()` (fixes "Date.now() while prerendering").
+- Server Components can't pass functions to Client Components or call client-module functions; share helpers via plain modules (e.g. `lib/mcp/connect-instructions.ts`).
+- After a mutation in a Server Action, call `refresh()` from `next/cache` to re-render dynamic parts.
+- The dev server exposes `/_next/mcp` (`get_errors`, `get_logs`) — use it to inspect dev errors.
 - `new Date()`/`Math.random()` in a server render breaks prerendering.
 - `middleware.ts` is now `proxy.ts` (exported `proxy` function). Proxy is for optimistic checks only.
 
@@ -84,7 +100,7 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - [x] Supabase schema + RLS + seed (not yet applied to a remote project)
 - [x] Email/password Auth, proxy session refresh, protected dashboard
 - [ ] Job collection + dedupe + GitHub Actions cron
-- [ ] MCP server + tools
+- [x] MCP server + 7 tools, connector credentials, profile form, Connect Claude page (50/50 live tests; verified with MCP SDK client and Claude Code)
 - [ ] Dashboard (jobs, scores, editable notes, application tracker)
 - [ ] Deploy to Vercel
 
@@ -94,3 +110,4 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - `npm run lint` — ESLint
 - `npx tsc --noEmit` — type check
 - `npm run build` — production build
+- `npm run test:mcp -- http://localhost:3000` — live MCP + isolation tests (needs .env.local with service role key)

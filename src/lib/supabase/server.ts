@@ -1,6 +1,7 @@
 import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
+import { io } from "next/cache";
 import { getSupabasePublicEnv } from "./env";
 
 // Server client for Server Components, Server Actions and Route Handlers.
@@ -8,6 +9,9 @@ import { getSupabasePublicEnv } from "./env";
 // Create a new client per request.
 export async function createClient() {
   const cookieStore = await cookies();
+  // Supabase Auth reads the clock (token expiry). With Cache Components that must
+  // not happen during prerendering, so mark everything after this as request-time IO.
+  await io();
   const { url, anonKey } = getSupabasePublicEnv();
 
   return createServerClient(url, anonKey, {

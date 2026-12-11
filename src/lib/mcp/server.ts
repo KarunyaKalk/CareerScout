@@ -1,0 +1,430 @@
+import "server-only";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+// CareerScout MCP server. A fresh instance is created per HTTP request (stateless),
+// bound to the user id resolved from the connector token. Tools NEVER accept a
+// user_id argument: every query below is scoped with `.eq("user_id", userId)`.
+// The service-role client is used because the MCP caller has no Supabase session;
+// that makes the explicit user scoping here the security boundary.
+
+export const APPLICATION_STATUSES = [
+  "new",
+  "shortlisted",
+  "applied",
+  "interview",
+  "offer",
+  "rejected",
+  "archived",
+] as const;
+
+const JOB_COLUMNS =
+  "id, company, title, location, posted_date, source, apply_link, description, track, is_direct_ats, first_seen";
+const USER_JOB_COLUMNS = "job_id, score, fit_notes, cover_note, status, user_note, scored_at, updated_at";
+const DESCRIPTION_LIMIT = 4000;
+
+const INSTRUCTIONS = `CareerScout stores job listings for early-career job seekers in India. You (Claude) do all evaluation and writing; CareerScout only stores data.
+Typical workflow:
+1. get_profile to read the user's target roles, locations, skills and resume summary (ask the user and call save_profile if it is empty).
+2. list_new_jobs to fetch jobs the user has not scored yet.
+3. Score each job 1-10 for fit against the profile, write concise fit_notes (why / gaps) and optionally a short cover_note, then call submit_scores.
+4. Use search_jobs and update_application to review shortlisted jobs and track applications.
+Jobs with is_demo=true are fictional demo data: never present them as real openings. The user can edit everything you save.`;
+
+type Json = Record<string, unknown>;
+
+function ok(data: Json): CallToolResult {
+  return {
+    content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+    structuredContent: data,
+  };
+}
+
+function fail(message: string): CallToolResult {
+  return { isError: true, content: [{ type: "text", text: message }] };
+}
+
+// Strips characters with special meaning in PostgREST filter syntax.
+function sanitizeSearch(input: string): string {
+  return input.replace(/[%*,().:"'\\]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+type JobRow = {
+  id: string;
+  company: string;
+  title: string;
+  location: string | null;
+  posted_date: string | null;
+  source: string;
+  apply_link: string;
+  description: string | null;
+  track: string | null;
+  is_direct_ats: boolean;
+  first_seen: string;
+};
+
+function presentJob(job: JobRow, includeDescription = true) {
+  const { description, ...rest } = job;
+  return {
+    ...rest,
+    is_demo: job.source === "demo_seed",
+    ...(includeDescription && {
+      description:
+        description && description.length > DESCRIPTION_LIMIT
+          ? description.slice(0, DESCRIPTION_LIMIT) + "…"
+          : description,
+    }),
+  };
+}
+
+const stringList = (max: number, itemMax = 100) =>
+  z.array(z.string().trim().min(1).max(itemMax)).max(max);
+
+export function createMcpServer(userId: string) {
+  const db = createAdminClient();
+  const server = new McpServer(
+    { name: "careerscout-cloud", version: "0.1.0" },
+    { instructions: INSTRUCTIONS },
+  );
+
+  const run = async (label: string, fn: () => Promise<CallToolResult>) => {
+    try {
+      return await fn();
+    } catch (err) {
+      // Log only the tool name and error message; never tokens or user content.
+      console.error(`[mcp] ${label} failed:`, err instanceof Error ? err.message : "unknown error");
+      return fail(`${label} failed due to a server error. Please try again.`);
+    }
+  };
+
+  async function existingJobIds(ids: string[]): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    const { data, error } = await db.from("jobs").select("id").in("id", ids);
+    if (error) throw new Error(error.message);
+    return new Set((data ?? []).map((r) => r.id as string));
+  }
+
+  // ---------------------------------------------------------------- get_profile
+  server.registerTool(
+    "get_profile",
+    {
+      title: "Get profile",
+      description:
+        "Get the signed-in user's job-search profile: target roles, preferred locations, graduation year, skills and resume summary. Call this first so you can evaluate jobs against it.",
+      annotations: { readOnlyHint: true },
+    },
+    () =>
+      run("get_profile", async () => {
+        const { data, error } = await db
+          .from("profiles")
+          .select("target_roles, locations, grad_year, skills, resume_summary, updated_at")
+          .eq("user_id", userId)
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        const profile = data ?? {
+          target_roles: [],
+          locations: [],
+          grad_year: null,
+          skills: [],
+          resume_summary: null,
+          updated_at: null,
+        };
+        const missing = [
+          !profile.target_roles?.length && "target_roles",
+          !profile.locations?.length && "locations",
+          !profile.skills?.length && "skills",
+          !profile.resume_summary && "resume_summary",
+        ].filter(Boolean);
+        return ok({ profile, missing_fields: missing, is_complete: missing.length === 0 });
+      }),
+  );
+
+  // --------------------------------------------------------------- save_profile
+  server.registerTool(
+    "save_profile",
+    {
+      title: "Save profile",
+      description:
+        "Create or update the user's profile. Only the fields you pass are changed; omitted fields keep their current values. Pass arrays in full (they replace the stored list). Confirm changes with the user before saving.",
+      inputSchema: {
+        target_roles: stringList(20).optional().describe("Job titles the user is targeting, e.g. ['Software Engineer', 'Data Analyst']"),
+        locations: stringList(20).optional().describe("Preferred cities or 'Remote', e.g. ['Bengaluru', 'Remote']"),
+        grad_year: z.number().int().min(2000).max(2100).nullable().optional().describe("Graduation year, or null to clear"),
+        skills: stringList(100).optional().describe("Skills, e.g. ['Python', 'SQL', 'React']"),
+        resume_summary: z.string().max(20000).nullable().optional().describe("Plain-text resume summary, or null to clear"),
+      },
+      annotations: { idempotentHint: true },
+    },
+    (args) =>
+      run("save_profile", async () => {
+        const updates = Object.fromEntries(
+          Object.entries(args).filter(([, v]) => v !== undefined),
+        );
+        if (Object.keys(updates).length === 0) return fail("Pass at least one field to update.");
+        const { data, error } = await db
+          .from("profiles")
+          .upsert({ user_id: userId, ...updates }, { onConflict: "user_id" })
+          .select("target_roles, locations, grad_year, skills, resume_summary, updated_at")
+          .single();
+        if (error) throw new Error(error.message);
+        return ok({ saved: true, updated_fields: Object.keys(updates), profile: data });
+      }),
+  );
+
+  // -------------------------------------------------------------- list_new_jobs
+  server.registerTool(
+    "list_new_jobs",
+    {
+      title: "List new jobs",
+      description:
+        "List jobs the user has not scored yet, newest first. Evaluate each against the profile and save results with submit_scores. Jobs with is_demo=true are fictional demo listings.",
+      inputSchema: {
+        limit: z.number().int().min(1).max(50).default(20).describe("Max jobs to return (1-50)"),
+        track: z.string().trim().max(50).optional().describe("Optional track filter, e.g. 'software', 'data', 'product'"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    ({ limit, track }) =>
+      run("list_new_jobs", async () => {
+        const { data: scored, error: scoredError } = await db
+          .from("user_jobs")
+          .select("job_id")
+          .eq("user_id", userId)
+          .not("scored_at", "is", null);
+        if (scoredError) throw new Error(scoredError.message);
+        const scoredIds = (scored ?? []).map((r) => r.job_id as string);
+
+        let query = db
+          .from("jobs")
+          .select(JOB_COLUMNS, { count: "exact" })
+          .order("first_seen", { ascending: false })
+          .limit(limit);
+        if (scoredIds.length) query = query.not("id", "in", `(${scoredIds.join(",")})`);
+        if (track) query = query.eq("track", track);
+
+        const { data, count, error } = await query;
+        if (error) throw new Error(error.message);
+        const jobs = (data ?? []).map((j) => presentJob(j as JobRow));
+        return ok({ jobs, returned: jobs.length, total_unscored: count ?? jobs.length });
+      }),
+  );
+
+  // -------------------------------------------------------------- submit_scores
+  server.registerTool(
+    "submit_scores",
+    {
+      title: "Submit scores",
+      description:
+        "Save your evaluation of one or more jobs for the user: a fit score from 1 (poor) to 10 (excellent), fit_notes explaining the score and gaps, and an optional short cover_note. Re-submitting a job overwrites its score and notes but keeps the application status and the user's own note. The user can edit everything afterwards.",
+      inputSchema: {
+        scores: z
+          .array(
+            z.object({
+              job_id: z.uuid().describe("Job id from list_new_jobs or search_jobs"),
+              score: z.number().int().min(1).max(10).describe("Fit score 1-10"),
+              fit_notes: z.string().trim().min(1).max(10000).describe("Why this score: strengths, gaps, risks"),
+              cover_note: z.string().trim().max(10000).optional().describe("Optional short tailored cover note"),
+            }),
+          )
+          .min(1)
+          .max(50),
+      },
+    },
+    ({ scores }) =>
+      run("submit_scores", async () => {
+        const ids = [...new Set(scores.map((s) => s.job_id))];
+        if (ids.length !== scores.length) return fail("Each job_id may appear only once per call.");
+
+        const known = await existingJobIds(ids);
+        const accepted = scores.filter((s) => known.has(s.job_id));
+        const rejected = scores.filter((s) => !known.has(s.job_id)).map((s) => s.job_id);
+
+        const scoredAt = new Date().toISOString();
+        // Upsert rows with and without cover_note separately so an omitted
+        // cover_note never wipes an existing one.
+        const withCover = accepted.filter((s) => s.cover_note !== undefined);
+        const withoutCover = accepted.filter((s) => s.cover_note === undefined);
+        for (const batch of [withCover, withoutCover]) {
+          if (!batch.length) continue;
+          const { error } = await db.from("user_jobs").upsert(
+            batch.map((s) => ({
+              user_id: userId,
+              job_id: s.job_id,
+              score: s.score,
+              fit_notes: s.fit_notes,
+              ...(s.cover_note !== undefined && { cover_note: s.cover_note }),
+              scored_at: scoredAt,
+            })),
+            { onConflict: "user_id,job_id" },
+          );
+          if (error) throw new Error(error.message);
+        }
+
+        return ok({
+          saved: accepted.length,
+          rejected_unknown_job_ids: rejected,
+          message: rejected.length
+            ? "Some job ids were not found and were skipped."
+            : "All scores saved. The user can review and edit them in CareerScout.",
+        });
+      }),
+  );
+
+  // ---------------------------------------------------------------- search_jobs
+  server.registerTool(
+    "search_jobs",
+    {
+      title: "Search jobs",
+      description:
+        "Search stored jobs with the user's own score, notes and application status attached. Filter by text (title/company/description), location, track, application status, minimum score or whether the job is scored.",
+      inputSchema: {
+        query: z.string().trim().max(100).optional().describe("Text to match in title, company or description"),
+        location: z.string().trim().max(100).optional().describe("Location substring, e.g. 'Bengaluru' or 'Remote'"),
+        track: z.string().trim().max(50).optional(),
+        status: z.enum(APPLICATION_STATUSES).optional().describe("Only jobs with this application status"),
+        min_score: z.number().int().min(1).max(10).optional().describe("Only jobs the user's Claude scored at least this high"),
+        scored: z.boolean().optional().describe("true = only scored jobs, false = only unscored jobs"),
+        include_description: z.boolean().default(false),
+        limit: z.number().int().min(1).max(50).default(20),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      run("search_jobs", async () => {
+        // 1. The user's own rows (scores/notes/status), filtered if requested.
+        let ujQuery = db.from("user_jobs").select(USER_JOB_COLUMNS).eq("user_id", userId);
+        if (args.status) ujQuery = ujQuery.eq("status", args.status);
+        if (args.min_score) ujQuery = ujQuery.gte("score", args.min_score);
+        const { data: userRows, error: ujError } = await ujQuery.limit(1000);
+        if (ujError) throw new Error(ujError.message);
+        const byJob = new Map((userRows ?? []).map((r) => [r.job_id as string, r]));
+        const scoredIds = (userRows ?? []).filter((r) => r.scored_at).map((r) => r.job_id as string);
+
+        const restrictToUserRows = Boolean(args.status || args.min_score || args.scored === true);
+
+        // 2. Matching jobs.
+        let jobQuery = db
+          .from("jobs")
+          .select(JOB_COLUMNS)
+          .order("first_seen", { ascending: false })
+          .limit(args.limit);
+        if (restrictToUserRows) {
+          const ids = (userRows ?? [])
+            .filter((r) => args.scored !== true || r.scored_at)
+            .map((r) => r.job_id as string);
+          if (!ids.length) return ok({ jobs: [], returned: 0 });
+          jobQuery = jobQuery.in("id", ids);
+        }
+        if (args.scored === false && scoredIds.length) {
+          jobQuery = jobQuery.not("id", "in", `(${scoredIds.join(",")})`);
+        }
+        if (args.track) jobQuery = jobQuery.eq("track", args.track);
+        if (args.location) {
+          const loc = sanitizeSearch(args.location);
+          if (loc) jobQuery = jobQuery.ilike("location", `%${loc}%`);
+        }
+        if (args.query) {
+          const q = sanitizeSearch(args.query);
+          if (q) jobQuery = jobQuery.or(`title.ilike.%${q}%,company.ilike.%${q}%,description.ilike.%${q}%`);
+        }
+
+        const { data, error } = await jobQuery;
+        if (error) throw new Error(error.message);
+
+        const jobs = (data ?? []).map((j) => {
+          const mine = byJob.get((j as JobRow).id);
+          return {
+            ...presentJob(j as JobRow, args.include_description),
+            my: mine
+              ? {
+                  score: mine.score,
+                  fit_notes: mine.fit_notes,
+                  cover_note: mine.cover_note,
+                  status: mine.status,
+                  user_note: mine.user_note,
+                  scored_at: mine.scored_at,
+                }
+              : null,
+          };
+        });
+        return ok({ jobs, returned: jobs.length });
+      }),
+  );
+
+  // --------------------------------------------------------- update_application
+  server.registerTool(
+    "update_application",
+    {
+      title: "Update application",
+      description:
+        "Update the user's tracking for one job: application status, the user's personal note, or revise the fit score, fit notes or cover note. Only fields you pass are changed. Statuses: new, shortlisted, applied, interview, offer, rejected, archived.",
+      inputSchema: {
+        job_id: z.uuid(),
+        status: z.enum(APPLICATION_STATUSES).optional(),
+        user_note: z.string().max(10000).nullable().optional().describe("User's personal note (null to clear)"),
+        score: z.number().int().min(1).max(10).optional(),
+        fit_notes: z.string().max(10000).nullable().optional(),
+        cover_note: z.string().max(10000).nullable().optional(),
+      },
+    },
+    ({ job_id, ...fields }) =>
+      run("update_application", async () => {
+        const updates: Json = Object.fromEntries(
+          Object.entries(fields).filter(([, v]) => v !== undefined),
+        );
+        if (Object.keys(updates).length === 0) return fail("Pass at least one field to update.");
+        if ((await existingJobIds([job_id])).size === 0) return fail(`Job ${job_id} not found.`);
+        if (updates.score !== undefined) updates.scored_at = new Date().toISOString();
+
+        const { data, error } = await db
+          .from("user_jobs")
+          .upsert({ user_id: userId, job_id, ...updates }, { onConflict: "user_id,job_id" })
+          .select(USER_JOB_COLUMNS)
+          .single();
+        if (error) throw new Error(error.message);
+        return ok({ updated: true, application: data });
+      }),
+  );
+
+  // --------------------------------------------------------------- refresh_jobs
+  server.registerTool(
+    "refresh_jobs",
+    {
+      title: "Refresh jobs",
+      description:
+        "Check job collection status: when jobs were last collected, how many jobs are stored and how many are still unscored for this user. Collection itself runs on a server schedule; use list_new_jobs afterwards to fetch unscored jobs.",
+      annotations: { readOnlyHint: true },
+    },
+    () =>
+      run("refresh_jobs", async () => {
+        const [{ data: lastRun, error: runError }, { count: totalJobs, error: jobsError }, { count: scoredCount, error: scoredError }] =
+          await Promise.all([
+            db
+              .from("scrape_runs")
+              .select("started_at, finished_at, jobs_found, jobs_new")
+              .order("started_at", { ascending: false })
+              .limit(1)
+              .maybeSingle(),
+            db.from("jobs").select("id", { count: "exact", head: true }),
+            db
+              .from("user_jobs")
+              .select("job_id", { count: "exact", head: true })
+              .eq("user_id", userId)
+              .not("scored_at", "is", null),
+          ]);
+        if (runError || jobsError || scoredError) throw new Error("status query failed");
+        return ok({
+          last_collection_run: lastRun ?? null,
+          total_jobs: totalJobs ?? 0,
+          unscored_for_you: Math.max(0, (totalJobs ?? 0) - (scoredCount ?? 0)),
+          collection: lastRun
+            ? "Jobs are collected on a server schedule."
+            : "Automated collection has not run yet; only demo jobs are available.",
+        });
+      }),
+  );
+
+  return server;
+}
