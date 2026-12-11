@@ -151,22 +151,40 @@ create index connector_credentials_active_user_idx
 
 -- ---------------------------------------------------------------------------
 -- Privileges
---   Start from nothing for client roles, then grant only what RLS policies allow.
+--   Written for a project with automatic API grants DISABLED: nothing is
+--   granted implicitly, so every privilege a role needs is listed here.
+--   anon:          no access to any table, sequence or function in this migration.
+--   authenticated: only what the RLS policies below allow, and never
+--                  scrape_runs or connector_credentials.
+--   service_role:  data access for trusted server code (bypasses RLS).
 -- ---------------------------------------------------------------------------
 
+grant usage on schema public to authenticated, service_role;
+
+-- Defensive reset in case any privileges were granted implicitly.
 revoke all on public.profiles, public.jobs, public.user_jobs,
               public.scrape_runs, public.connector_credentials
-  from anon, authenticated;
+  from public, anon, authenticated;
+revoke all on sequence public.scrape_runs_id_seq from public, anon, authenticated;
 
+-- authenticated (browser + server acting as the user; RLS applies)
 grant select, insert, update, delete on public.profiles  to authenticated;
 grant select, insert, update, delete on public.user_jobs to authenticated;
 grant select                         on public.jobs      to authenticated;
--- scrape_runs and connector_credentials: no client access at all.
+-- scrape_runs and connector_credentials: intentionally NO grants to authenticated.
 
-grant all on public.profiles, public.jobs, public.user_jobs,
-             public.scrape_runs, public.connector_credentials
+-- service_role (server-only key; bypasses RLS)
+grant select, insert, update, delete
+  on public.profiles, public.jobs, public.user_jobs,
+     public.scrape_runs, public.connector_credentials
   to service_role;
 grant usage, select on sequence public.scrape_runs_id_seq to service_role;
+
+-- Functions: Postgres grants EXECUTE to PUBLIC by default. These are trigger
+-- functions only; nobody should call them directly (handle_new_user is
+-- SECURITY DEFINER). Triggers still fire without EXECUTE for the caller.
+revoke execute on function public.set_updated_at()  from public, anon, authenticated;
+revoke execute on function public.handle_new_user() from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Row Level Security
@@ -206,5 +224,7 @@ create policy "user_jobs_update_own" on public.user_jobs
 create policy "user_jobs_delete_own" on public.user_jobs
   for delete to authenticated using ((select auth.uid()) = user_id);
 
--- scrape_runs, connector_credentials: RLS enabled with no policies,
--- so only the service role (which bypasses RLS) can access them.
+-- scrape_runs, connector_credentials: RLS enabled with NO policies and no
+-- grants to anon/authenticated, so only the service role can access them.
+-- (Two independent layers: missing GRANT -> "permission denied"; even if a
+-- grant were added later, RLS with no policies returns zero rows.)

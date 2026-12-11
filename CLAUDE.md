@@ -70,6 +70,7 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - Statuses: `new, shortlisted, applied, interview, offer, rejected, archived` (text + CHECK).
 - `scrape_runs`, `connector_credentials`: RLS on, no policies, no client grants → service role only.
 - Connector tokens: store SHA-256 hex hash only (`token_hash` CHECK enforces 64 hex chars).
+- Supabase project has **automatic API grants disabled** and **automatic RLS enabled**. Every new table needs explicit `GRANT`s (to `authenticated` and/or `service_role`, never `anon`) plus RLS policies in its migration. `service_role` gets SELECT/INSERT/UPDATE/DELETE only (no TRUNCATE).
 
 ## Next.js 16 gotchas (Cache Components is ON)
 
