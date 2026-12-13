@@ -7,7 +7,7 @@ name: Collect jobs
 
 on:
   schedule:
-    - cron: "0 */2 * * *" # every 2 hours (UTC); JSearch only runs at 00/06/12/18 UTC (free-plan quota)
+    - cron: "0 */2 * * *" # every 2 hours (UTC); JSearch only runs at 02, 08 and 14 UTC (free-plan quota)
   workflow_dispatch: {}
 
 jobs:

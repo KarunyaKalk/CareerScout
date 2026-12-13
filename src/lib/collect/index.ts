@@ -16,6 +16,7 @@ import {
   jsearchDue,
   mapJobicy,
   mapJSearch,
+  jsearchRunIndex,
   titleCouldBeFresherTech,
   toDate,
   type JSearchJob,
@@ -325,21 +326,27 @@ export const jsearchConfigured = () => Boolean(process.env.JSEARCH_API_KEY);
 
 // JSearch (RapidAPI): Google for Jobs data, i.e. postings from LinkedIn, Indeed, Naukri,
 // Glassdoor and company career sites. Runs only when JSEARCH_API_KEY is set. To stay
-// inside the free plan it makes ONE request per JSearch run (see jsearchDue: 4/day ≈ 120/month),
-// rotating through these searches.
+// inside the free plan it makes ONE request per JSearch run (see jsearchDue: 3/day ≈ 93/month),
+// rotating through these searches. Every other search ends in "via LinkedIn", which makes
+// Google for Jobs return LinkedIn postings (incl. recruiter-posted ones). LinkedIn itself is
+// never contacted: its public pages answer automated requests with 429 + a bot challenge.
 const JSEARCH_QUERIES = [
+  "software engineer fresher in India via LinkedIn",
   "fresher software engineer in India",
+  "software developer intern in India via LinkedIn",
   "software developer intern in India",
+  "data analyst entry level in India via LinkedIn",
   "entry level data analyst in India",
+  "frontend developer fresher in India via LinkedIn",
   "graduate engineer trainee software in India",
-  "junior frontend developer in India",
+  "backend developer fresher in India via LinkedIn",
   "associate product manager in India",
-  "junior backend developer in India",
+  "product intern in India via LinkedIn",
   "data science intern in India",
 ];
 
 export function jsearchQueryFor(now: number): string {
-  return JSEARCH_QUERIES[Math.floor(now / (6 * 3_600_000)) % JSEARCH_QUERIES.length];
+  return JSEARCH_QUERIES[jsearchRunIndex(now) % JSEARCH_QUERIES.length];
 }
 
 async function fetchJSearch(): Promise<RawJob[]> {

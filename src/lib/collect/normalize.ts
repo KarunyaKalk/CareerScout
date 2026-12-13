@@ -295,5 +295,16 @@ export function trustIssue(title: string, description: string | null | undefined
  * (4/day ≈ 120/month, leaving room for manual refreshes in those hours).
  */
 export function jsearchDue(now: number): boolean {
-  return new Date(now).getUTCHours() % 6 === 0;
+  const h = new Date(now).getUTCHours();
+  return JSEARCH_HOURS_UTC.includes(h);
+}
+
+/** JSearch runs at 02, 08 and 14 UTC = 7:30 AM, 1:30 PM and 7:30 PM IST (3/day ≈ 93 of 200 free requests/month). */
+export const JSEARCH_HOURS_UTC = [2, 8, 14];
+
+/** Counts JSearch runs (3 a day) so the query rotation steps through every query in turn. */
+export function jsearchRunIndex(now: number): number {
+  const h = new Date(now).getUTCHours();
+  const slot = h < 8 ? 0 : h < 14 ? 1 : 2;
+  return Math.floor(now / 86_400_000) * 3 + slot;
 }

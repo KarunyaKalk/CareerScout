@@ -18,6 +18,7 @@ import {
   publisherSlug,
   trustIssue,
   jsearchDue,
+  jsearchRunIndex,
 } from "../src/lib/collect/normalize.ts";
 import { sourceLabel } from "../src/lib/format.ts";
 
@@ -282,11 +283,19 @@ test("trustIssue: rejects pay-to-join and clerical roles, keeps real tech roles"
   assert.equal(trustIssue("Backend Engineer (Fresher)", null), null);
 });
 
-test("jsearchDue: only 4 of the 12 two-hourly runs call JSearch (free-plan quota)", () => {
+test("jsearchDue: only 3 of the 12 two-hourly runs call JSearch (free-plan quota)", () => {
   const runs = Array.from({ length: 12 }, (_, i) => Date.UTC(2026, 11, 13, i * 2, 3));
-  assert.deepEqual(runs.filter(jsearchDue).map((t) => new Date(t).getUTCHours()), [0, 6, 12, 18]);
-  assert.equal(jsearchDue(Date.UTC(2026, 11, 13, 6, 59)), true); // a delayed cron run still counts
-  assert.equal(jsearchDue(Date.UTC(2026, 11, 13, 7, 0)), false);
-  // 4 runs/day for 31 days stays under the 200/month plan
-  assert.ok(4 * 31 < 200);
+  assert.deepEqual(runs.filter(jsearchDue).map((t) => new Date(t).getUTCHours()), [2, 8, 14]);
+  assert.equal(jsearchDue(Date.UTC(2026, 11, 13, 14, 59)), true); // a delayed cron run still counts
+  assert.equal(jsearchDue(Date.UTC(2026, 11, 13, 15, 0)), false);
+  assert.equal(jsearchDue(Date.UTC(2026, 11, 13, 0, 0)), false);
+  // 3 runs/day for 31 days = 93, well under the 200/month plan
+  assert.ok(3 * 31 < 200);
+});
+
+test("jsearchRunIndex: the 3 daily runs step through every query in turn", () => {
+  const idx = [];
+  for (let d = 0; d < 4; d++) for (const h of [2, 8, 14]) idx.push(jsearchRunIndex(Date.UTC(2026, 11, 13 + d, h, 40)) % 12);
+  assert.equal(new Set(idx).size, 12);
+  for (let i = 1; i < idx.length; i++) assert.equal(idx[i], (idx[i - 1] + 1) % 12);
 });
