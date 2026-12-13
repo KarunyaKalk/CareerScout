@@ -36,16 +36,16 @@ export async function createConnectorToken(
     .select("id", { count: "exact", head: true })
     .eq("user_id", userId)
     .is("revoked_at", null);
-  if (countError) return { error: "Could not create a credential. Try again." };
+  if (countError) return { error: "Could not create a key. Try again." };
   if ((count ?? 0) >= MAX_ACTIVE_TOKENS) {
-    return { error: `You can have at most ${MAX_ACTIVE_TOKENS} active credentials. Revoke one first.` };
+    return { error: `You can have at most ${MAX_ACTIVE_TOKENS} active keys. Revoke one first.` };
   }
 
   const token = generateToken();
   const { error } = await admin
     .from("connector_credentials")
     .insert({ user_id: userId, token_hash: hashToken(token) });
-  if (error) return { error: "Could not create a credential. Try again." };
+  if (error) return { error: "Could not create a key. Try again." };
 
   return { token };
 }

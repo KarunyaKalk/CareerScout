@@ -25,10 +25,10 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
   );
 }
 
-export function CopyField({ value, label }: { value: string; label?: string }) {
+export function CopyField({ value, label, wrap = false }: { value: string; label?: string; wrap?: boolean }) {
   return (
     <div className="flex items-start gap-2">
-      <code className="block min-w-0 flex-1 overflow-x-auto whitespace-pre rounded-lg bg-slate-900 px-3 py-2 font-mono text-xs leading-5 text-slate-100">
+      <code className={`block min-w-0 flex-1 overflow-x-auto rounded-lg ${wrap ? "whitespace-pre-wrap" : "whitespace-pre"} bg-slate-900 px-3 py-2 font-mono text-xs leading-5 text-slate-100`}>
         {value}
       </code>
       <CopyButton value={value} label={label} />

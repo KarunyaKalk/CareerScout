@@ -17,15 +17,21 @@ const SOURCE_NAMES: Record<string, string> = {
   smartrecruiters: "SmartRecruiters",
   himalayas: "Himalayas",
   adzuna: "Adzuna",
+  jobicy: "Jobicy",
+  jsearch: "JSearch",
 };
 
-// "greenhouse:stripe" -> "Company careers (Greenhouse)", "himalayas:india" -> "Himalayas".
+const AGGREGATORS = new Set(["himalayas", "adzuna", "jobicy"]);
+
+// "greenhouse:stripe" -> "Company careers (Greenhouse)", "himalayas:india" -> "Himalayas",
+// "jsearch:LinkedIn" -> "LinkedIn (via JSearch)".
 export function sourceLabel(source: string): string {
   if (source === "demo_seed") return "Demo data";
-  const [kind] = source.split(":");
+  const [kind, ...rest] = source.split(":");
   const name = SOURCE_NAMES[kind];
   if (!name) return source;
-  return kind === "himalayas" || kind === "adzuna" ? name : `Company careers (${name})`;
+  if (kind === "jsearch") return rest.join(":") && rest.join(":") !== "india" ? `${rest.join(":")} (via JSearch)` : name;
+  return AGGREGATORS.has(kind) ? name : `Company careers (${name})`;
 }
 
 // Host of the application page, e.g. "jobs.lever.co".

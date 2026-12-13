@@ -3,6 +3,8 @@ import Form from "next/form";
 import Link from "next/link";
 import { Suspense } from "react";
 import { FlaskConical, SearchX, Sparkles } from "lucide-react";
+import { CopyButton } from "@/components/copy-button";
+import { SCORING_PROMPT } from "@/lib/mcp/connect-instructions";
 import { requireUser } from "@/lib/auth";
 import { getJobsForUser, getResumeOptions, type JobFilters, type ResumeOption } from "@/lib/jobs";
 import { APPLICATION_STATUSES, STATUS_LABELS, isApplicationStatus } from "@/lib/statuses";
@@ -78,14 +80,19 @@ async function JobsResults({ searchParams }: { searchParams: Promise<SearchParam
       )}
 
       {unscored > 0 && !filters.minScore && (
-        <p className="mt-3 flex items-start gap-2 rounded-lg border border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-indigo-900">
-          <Sparkles className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-          <span>
-            {unscored} {unscored === 1 ? "job hasn't" : "jobs haven't"} been scored yet. Ask your Claude:
-            <em> “Use CareerScout to score my new jobs.”</em>{" "}
-            <Link href="/dashboard/connect" className="font-semibold underline">Connect Claude</Link>
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-indigo-900">
+          <Sparkles className="h-4 w-4 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1">
+            <strong>
+              {unscored} {unscored === 1 ? "job isn't" : "jobs aren't"} scored yet.
+            </strong>{" "}
+            Your Claude can rank them for you, best matches first.
           </span>
-        </p>
+          <CopyButton value={SCORING_PROMPT} label="Copy prompt for Claude" />
+          <Link href="/dashboard/connect" className="font-semibold text-indigo-700 underline hover:text-indigo-600">
+            How to set it up
+          </Link>
+        </div>
       )}
 
       <p className="mt-6 text-sm text-slate-500" aria-live="polite">

@@ -12,7 +12,13 @@ import {
   minYearsRequired,
   normalizeUrl,
   titleCouldBeFresherTech,
+  geoIncludesIndia,
+  mapJobicy,
+  mapJSearch,
+  publisherSlug,
+  trustIssue,
 } from "../src/lib/collect/normalize.ts";
+import { sourceLabel } from "../src/lib/format.ts";
 
 test("classifyTrack: tech/product tracks", () => {
   assert.equal(classifyTrack("Software Engineer, New Grad"), "software");
@@ -168,4 +174,109 @@ test("classifyTrack excludes data-training gigs and inspection/review roles", ()
     assert.equal(classifyTrack(t), "other", t);
   }
   assert.equal(classifyTrack("Junior Machine Learning Engineer"), "data");
+});
+
+test("geoIncludesIndia: Jobicy regions", () => {
+  assert.equal(geoIncludesIndia("India"), true);
+  assert.equal(geoIncludesIndia("APAC"), true);
+  assert.equal(geoIncludesIndia("APAC,  EMEA,  LATAM,  Canada,  USA"), true);
+  assert.equal(geoIncludesIndia("APAC,  Singapore"), false);
+  assert.equal(geoIncludesIndia("APAC,  Hong Kong"), false);
+  assert.equal(geoIncludesIndia("USA"), false);
+  assert.equal(geoIncludesIndia(""), false);
+  assert.equal(geoIncludesIndia(undefined), false);
+});
+
+test("mapJobicy: maps a posting and its level", () => {
+  const job = mapJobicy({
+    url: "https://jobicy.com/jobs/1-junior-dev",
+    jobTitle: " Junior Developer ",
+    companyName: "Acme",
+    jobGeo: "APAC,  EMEA",
+    jobLevel: "Entry-Level, Junior",
+    jobType: ["Full-Time"],
+    jobDescription: "<p>Build &amp; ship</p>",
+    pubDate: "2026-12-13T03:29:01+00:00",
+  });
+  assert.deepEqual(job, {
+    company: "Acme",
+    title: "Junior Developer",
+    location: "Remote (APAC, EMEA)",
+    posted_date: "2026-12-13",
+    apply_link: "https://jobicy.com/jobs/1-junior-dev",
+    description: "Build & ship",
+    india: true,
+    level_hint: "entry_level",
+    aggregator: true,
+  });
+  assert.equal(mapJobicy({ jobTitle: "No link" }), null);
+  assert.equal(mapJobicy({ url: "https://x", jobTitle: "Intern", companyName: "A", jobType: "Internship", jobLevel: "Any" }).level_hint, "internship");
+  assert.equal(mapJobicy({ url: "https://x", jobTitle: "Intern" }), null, "no company -> skipped");
+  const decoded = mapJobicy({ url: "https://x", jobTitle: "QA &amp; Test Intern &#8211; Remote", companyName: "Smith &#x26; Co" });
+  assert.equal(decoded.title, "QA & Test Intern – Remote");
+  assert.equal(decoded.company, "Smith & Co");
+});
+
+test("mapJSearch: prefers direct apply link, tags publisher, reads experience", () => {
+  const job = mapJSearch({
+    employer_name: "Zeta",
+    job_title: "Software Engineer",
+    job_publisher: "LinkedIn",
+    job_apply_link: "https://www.linkedin.com/jobs/view/123",
+    apply_options: [
+      { publisher: "LinkedIn", apply_link: "https://www.linkedin.com/jobs/view/123", is_direct: false },
+      { publisher: "Zeta", apply_link: "https://jobs.lever.co/zeta/abc", is_direct: true },
+    ],
+    job_city: "Bengaluru",
+    job_state: "Karnataka",
+    job_country: "IN",
+    job_is_remote: false,
+    job_posted_at_datetime_utc: "2026-12-10T08:00:00.000Z",
+    job_employment_type: "FULLTIME",
+    job_required_experience: { no_experience_required: false, required_experience_in_months: 12 },
+    job_description: "Freshers welcome.",
+  });
+  assert.equal(job.apply_link, "https://jobs.lever.co/zeta/abc");
+  assert.equal(job.location, "Bengaluru, Karnataka");
+  assert.equal(job.posted_date, "2026-12-10");
+  assert.equal(job.india, true);
+  assert.equal(job.level_hint, "entry_level");
+  assert.equal(job.source, "jsearch:LinkedIn");
+  assert.equal(job.aggregator, true);
+
+  const sparse = mapJSearch({ employer_name: "Acme", job_title: "Data Analyst Intern", job_apply_link: "https://in.indeed.com/viewjob?jk=1", job_employment_type: "INTERN", job_is_remote: true, job_posted_at_timestamp: 1765584000 });
+  assert.equal(sparse.company, "Acme");
+  assert.equal(mapJSearch({ job_title: "SDE", job_apply_link: "https://x" }), null, "no company -> skipped");
+  assert.equal(sparse.location, "India (Remote)");
+  assert.equal(sparse.india, true);
+  assert.equal(sparse.level_hint, "internship");
+  assert.equal(sparse.source, "jsearch:Web");
+  assert.equal(sparse.posted_date, "2025-12-13");
+  assert.equal(mapJSearch({ job_title: "x" }), null);
+  assert.equal(mapJSearch({ job_apply_link: "https://x" }), null);
+  assert.equal(mapJSearch({ employer_name: "A", job_title: "SDE", job_apply_link: "https://x", job_country: "US", job_city: "Austin" }).india, false);
+});
+
+test("publisherSlug + sourceLabel", () => {
+  assert.equal(publisherSlug("Naukri.com"), "Naukri.com");
+  assert.equal(publisherSlug("<script>LinkedIn</script>"), "scriptLinkedInscript");
+  assert.equal(publisherSlug(null), "Web");
+  assert.equal(sourceLabel("jsearch:LinkedIn"), "LinkedIn (via JSearch)");
+  assert.equal(sourceLabel("jsearch:india"), "JSearch");
+  assert.equal(sourceLabel("jobicy:india"), "Jobicy");
+  assert.equal(sourceLabel("himalayas:india"), "Himalayas");
+  assert.equal(sourceLabel("greenhouse:okta"), "Company careers (Greenhouse)");
+  assert.equal(sourceLabel("demo_seed"), "Demo data");
+});
+
+test("trustIssue: rejects pay-to-join and clerical roles, keeps real tech roles", () => {
+  assert.equal(trustIssue("Full Stack Intern", "Selected candidates must pay a registration fee of Rs. 2000."), "asks candidates to pay");
+  assert.equal(trustIssue("Python Intern", "Training fees: INR 5000, certificate provided."), "asks candidates to pay");
+  assert.equal(trustIssue("Intern - Backend ops", "Handle backend banking operations. Data entry and record management."), "clerical role, not tech");
+  assert.equal(trustIssue("Sales Operations Intern", "Support the sales team."), "operations role, not tech");
+  assert.equal(trustIssue("Software Engineer Intern", "Build APIs. There is no registration fee and we never ask for any fees."), null);
+  assert.equal(trustIssue("DevOps Engineer Intern", "CI/CD pipelines."), null);
+  assert.equal(trustIssue("Product Operations Associate", "Work with PMs."), null);
+  assert.equal(trustIssue("Software Developer Intern", "Includes some data entry for test fixtures."), null);
+  assert.equal(trustIssue("Backend Engineer (Fresher)", null), null);
 });

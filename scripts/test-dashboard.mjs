@@ -125,7 +125,13 @@ try {
     check("test jobs listed", fixtures.every((f) => jobIdsIn(jobs.html).includes(f.id)));
     const hasDemo = allJobs.some((j) => j.source === "demo_seed");
     check("demo banner only when demo jobs exist", jobs.html.includes("fictional demo data") === hasDemo);
-    check("unscored prompt shown", jobs.html.includes("been scored yet"));
+    check("unscored banner with copyable prompt", jobs.html.includes("scored yet.") && jobs.html.includes("Copy prompt for Claude"));
+    const guide = await page("/dashboard/connect", A.cookie);
+    check(
+      "connect guide shows progress + prompt",
+      guide.status === 200 && guide.html.includes("Your progress") && guide.html.includes(`0 of ${allJobs.length} jobs scored`) &&
+        guide.html.includes("list_new_jobs with limit 50"),
+    );
     const tracker = await page("/dashboard/tracker", A.cookie);
     check("tracker empty state", tracker.status === 200 && tracker.html.includes("Nothing to track yet"));
     const dash = await page("/dashboard", A.cookie);
@@ -164,6 +170,8 @@ try {
     const rel = await page("/dashboard/jobs", A.cookie);
     const ids = jobIdsIn(rel.html);
     check("relevance sort: 9, 6, 3 first", ids[0] === j1.id && ids[1] === j2.id && ids[2] === j3.id, ids.slice(0, 3).join(","));
+    const guide = await page("/dashboard/connect", A.cookie);
+    check("connect guide counts scored jobs", guide.html.includes(`3 of ${allJobs.length} jobs scored`) && guide.html.includes("Send the step 5 message again"));
     check("Claude fit notes displayed", rel.html.includes("Claude fit note one."));
     check("apply link + Apply now button shown", rel.html.includes(j1.apply_link) && rel.html.includes("Apply now"));
 
@@ -211,6 +219,15 @@ try {
     check("invalid job id rejected", badId.text.includes('"ok":false'));
     const ghost = await action("saveJobNotes", "/dashboard/jobs", [randomUUID(), { fit_notes: "x", cover_note: "", user_note: "" }], A.cookie);
     check("unknown job rejected", ghost.text.includes("no longer exists"));
+
+    const keep = { fit_notes: "", cover_note: "", user_note: "" };
+    await action("saveJobNotes", "/dashboard/jobs", [j2.id, { ...keep, score: 3 }], A.cookie);
+    check("user can change the score", (await myRow(A.id, j2.id)).score === 3);
+    const badScore = await action("saveJobNotes", "/dashboard/jobs", [j2.id, { ...keep, score: 11 }], A.cookie);
+    check("score outside 1-10 rejected", badScore.text.includes('"ok":false') && (await myRow(A.id, j2.id)).score === 3);
+    await action("saveJobNotes", "/dashboard/jobs", [j2.id, { ...keep, score: null }], A.cookie);
+    check("user can clear the score", (await myRow(A.id, j2.id)).score === null);
+    await action("saveJobNotes", "/dashboard/jobs", [j2.id, { ...keep, score: 6 }], A.cookie); // restore for later checks
   }
 
   console.log("\nApplication tracker (status changes)");

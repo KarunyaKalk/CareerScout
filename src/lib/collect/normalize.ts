@@ -130,7 +130,8 @@ export function fingerprints(company: string, title: string, _location: string |
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " };
 const decodeEntities = (s: string) =>
-  s.replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, e: string) => ENTITIES[e]).replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n)));
+  s.replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, e: string) => ENTITIES[e]).replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)));
 
 export function htmlToText(html: string | null | undefined): string | null {
   if (!html) return null;
@@ -151,3 +152,137 @@ export const toDate = (v: string | number | null | undefined): string | null => 
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
 };
+
+// ------------------------------------------------------------ aggregator mappers
+// Pure response -> RawJob mappers for aggregators (unit-tested with sample payloads).
+
+export type RawJob = {
+  company: string;
+  title: string;
+  location: string | null;
+  posted_date: string | null; // YYYY-MM-DD
+  apply_link: string;
+  description: string | null;
+  india: boolean;
+  level_hint?: string | null; // ATS experience level, e.g. SmartRecruiters "entry_level"
+  aggregator?: boolean; // true when found via a job aggregator rather than the company's own ATS
+  source?: string; // overrides the "<ats>:<board>" source, e.g. "jsearch:LinkedIn"
+};
+
+export type JobicyJob = {
+  url?: string;
+  jobTitle?: string;
+  companyName?: string;
+  jobGeo?: string;
+  jobLevel?: string;
+  jobType?: string | string[];
+  jobDescription?: string;
+  pubDate?: string;
+};
+
+// Regions that still include India when a posting says e.g. "APAC, EMEA, USA".
+const WIDE_REGIONS = new Set(["apac", "asia", "emea", "latam", "usa", "us", "canada", "europe", "uk", "anywhere", "worldwide", "global"]);
+
+/** Is a Jobicy-style geo list ("APAC,  EMEA") open to candidates in India? */
+export function geoIncludesIndia(geo: string | null | undefined): boolean {
+  const parts = (geo ?? "").split(",").map((p) => p.trim().toLowerCase()).filter(Boolean);
+  if (parts.some((p) => p === "india" || p === "anywhere" || p === "worldwide")) return true;
+  // "APAC" alone or with other wide regions; "APAC, Singapore" means Singapore only.
+  return parts.includes("apac") && parts.every((p) => WIDE_REGIONS.has(p));
+}
+
+export function mapJobicy(j: JobicyJob): RawJob | null {
+  const title = decodeEntities(j.jobTitle ?? "").trim();
+  const company = decodeEntities(j.companyName ?? "").trim();
+  if (!j.url || !title || !company) return null; // no company -> can't dedupe or judge the employer
+  const types = Array.isArray(j.jobType) ? j.jobType.join(" ") : (j.jobType ?? "");
+  return {
+    company,
+    title,
+    location: `Remote (${j.jobGeo?.replace(/\s*,\s*/g, ", ").trim() || "Worldwide"})`,
+    posted_date: toDate(j.pubDate),
+    apply_link: j.url,
+    description: htmlToText(j.jobDescription),
+    india: geoIncludesIndia(j.jobGeo),
+    level_hint: /intern/i.test(types) ? "internship" : /entry|junior/i.test(j.jobLevel ?? "") ? "entry_level" : null,
+    aggregator: true,
+  };
+}
+
+export type JSearchJob = {
+  employer_name?: string | null;
+  job_title?: string | null;
+  job_publisher?: string | null;
+  job_apply_link?: string | null;
+  job_description?: string | null;
+  job_location?: string | null;
+  job_city?: string | null;
+  job_state?: string | null;
+  job_country?: string | null;
+  job_is_remote?: boolean | null;
+  job_posted_at_datetime_utc?: string | null;
+  job_posted_at_timestamp?: number | null;
+  job_employment_type?: string | null;
+  job_required_experience?: { no_experience_required?: boolean | null; required_experience_in_months?: number | null } | null;
+  apply_options?: { publisher?: string | null; apply_link?: string | null; is_direct?: boolean | null }[] | null;
+};
+
+/** Short, safe source suffix from a publisher name: "LinkedIn" -> "LinkedIn", "Naukri.com" -> "Naukri.com". */
+export function publisherSlug(publisher: string | null | undefined): string {
+  return (publisher ?? "").replace(/[^A-Za-z0-9 .&-]+/g, "").replace(/\s+/g, " ").trim().slice(0, 40) || "Web";
+}
+
+// JSearch (Google for Jobs data: LinkedIn, Indeed, Naukri, Glassdoor, company sites...).
+export function mapJSearch(j: JSearchJob): RawJob | null {
+  const title = j.job_title?.trim();
+  const direct = j.apply_options?.find((o) => o?.is_direct && o.apply_link)?.apply_link;
+  const link = direct || j.job_apply_link || j.apply_options?.find((o) => o?.apply_link)?.apply_link;
+  const company = j.employer_name?.trim();
+  if (!title || !link || !company) return null; // no company -> can't dedupe or judge the employer
+  const place = j.job_location?.trim() || [j.job_city, j.job_state].filter(Boolean).join(", ") || "India";
+  const location = j.job_is_remote && !/remote/i.test(place) ? `${place} (Remote)` : place;
+  const months = j.job_required_experience?.required_experience_in_months;
+  const posted = j.job_posted_at_datetime_utc ?? (j.job_posted_at_timestamp ? j.job_posted_at_timestamp * 1000 : null);
+  return {
+    company,
+    title,
+    location,
+    posted_date: toDate(posted),
+    apply_link: link,
+    description: j.job_description ? j.job_description.trim().slice(0, DESCRIPTION_MAX) : null,
+    india: j.job_country === "IN" || INDIA_RE.test(place),
+    level_hint: /intern/i.test(j.job_employment_type ?? "")
+      ? "internship"
+      : j.job_required_experience?.no_experience_required || (months != null && months <= 12)
+        ? "entry_level"
+        : null,
+    aggregator: true,
+    source: `jsearch:${publisherSlug(j.job_publisher)}`,
+  };
+}
+
+// ------------------------------------------------------------------ trust filter
+
+const PAID_SIGNAL =
+  /\b(registration|training|enrol?ment|security|joining|course|program(?:me)?)\s+(fee|fees|charges?|deposit)\b|\b(pay|paying|deposit)\s+(a\s+|the\s+)?(fee|fees|amount)\b|\bfees?\s+(of|is|are)\s+(rs\.?|₹|inr)/i;
+const TECH_TITLE = /engineer|developer|software|programmer|sde\b|full[\s-]?stack|front[\s-]?end|data (scien|analy)|machine learning|\bml\b|\bai\b|product/i;
+
+/**
+ * Why a listing should not be shown, or null if it looks trustworthy. Catches
+ * postings that ask candidates to pay (paid "internships" / training schemes) and
+ * clerical roles whose titles slip past the track filter (e.g. "Intern - Backend ops"
+ * that is really banking data entry).
+ */
+export function trustIssue(title: string, description: string | null | undefined): string | null {
+  const text = `${title}\n${description ?? ""}`;
+  // "no registration fee" / "we never ask for any fees" are reassurances, not requests.
+  const withoutDenials = text.replace(
+    /\b(no|zero|without|nor|never (ask|charge)s?( for)?( any)?|do(es)? not (ask|charge)( for)?( any)?)\s+(\w+\s+)?(fee|fees|charges?|deposit|amount)\b/gi,
+    "",
+  );
+  if (PAID_SIGNAL.test(withoutDenials)) return "asks candidates to pay";
+  if (/\bdata[\s-]entry\b|\bback[\s-]?office\b|\bbanking operations\b/i.test(text) && !/engineer|developer|software|programmer/i.test(title))
+    return "clerical role, not tech";
+  if (/\b(ops|operations)\b/i.test(title) && !TECH_TITLE.test(title.replace(/\bbackend\b/i, ""))) return "operations role, not tech";
+  return null;
+}

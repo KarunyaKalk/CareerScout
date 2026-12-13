@@ -23,7 +23,7 @@ export default function DashboardPage() {
         <Card href="/dashboard/profile" icon={UserRound} title="Profile" body="Target roles, locations, skills and resume summary." />
         <Card href="/dashboard/jobs" icon={Briefcase} title="Jobs" body="Ranked jobs with editable fit notes and cover notes." />
         <Card href="/dashboard/tracker" icon={KanbanSquare} title="Application Tracker" body="Move applications from shortlisted to offer." />
-        <Card href="/dashboard/connect" icon={Plug} title="Connect Claude" body="Let your Claude score jobs and write notes via MCP." />
+        <Card href="/dashboard/connect" icon={Plug} title="Connect Claude" body="Step-by-step: let your Claude score and rank your jobs." />
       </div>
     </>
   );
@@ -71,9 +71,8 @@ async function Stats() {
         </div>
         {stats.topMatches.length === 0 ? (
           <p className="px-5 py-8 text-center text-sm text-slate-600">
-            No scored jobs yet.{" "}
-            <Link href="/dashboard/connect" className="font-semibold text-indigo-600">Connect Claude</Link> and ask it to
-            score your new jobs.
+            No scored jobs yet. Let your Claude rank them for you: it takes about 5 minutes to set up.{" "}
+            <Link href="/dashboard/connect" className="font-semibold text-indigo-600">Show me how →</Link>
           </p>
         ) : (
           <ul className="divide-y divide-slate-100">

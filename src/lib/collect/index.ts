@@ -12,8 +12,14 @@ import {
   fingerprints,
   htmlToText,
   isFresherRole,
+  trustIssue,
+  mapJobicy,
+  mapJSearch,
   titleCouldBeFresherTech,
   toDate,
+  type JSearchJob,
+  type JobicyJob,
+  type RawJob,
 } from "./normalize";
 
 export { classifyTrack, dedupeKey, isFresherRole, normalizeUrl } from "./normalize";
@@ -23,18 +29,6 @@ export { classifyTrack, dedupeKey, isFresherRole, normalizeUrl } from "./normali
 // Runs with the service role; called by /api/refresh (cron) and refresh_jobs (MCP).
 
 const FETCH_TIMEOUT_MS = 12_000;
-
-type RawJob = {
-  company: string;
-  title: string;
-  location: string | null;
-  posted_date: string | null; // YYYY-MM-DD
-  apply_link: string;
-  description: string | null;
-  india: boolean;
-  level_hint?: string | null; // ATS experience level, e.g. SmartRecruiters "entry_level"
-  aggregator?: boolean; // true when found via a job aggregator rather than the company's own ATS
-};
 
 export type JobInsert = {
   url_fp: string;
@@ -57,13 +51,18 @@ export type CollectionResult = {
   jobs_found: number;
   jobs_new: number;
   duplicates_removed: number;
+  closed_removed: number;
   sources: SourceReport[];
 };
 
-async function getJson(url: string): Promise<unknown> {
+async function getJson(
+  url: string,
+  headers: Record<string, string> = {},
+  timeoutMs = FETCH_TIMEOUT_MS,
+): Promise<unknown> {
   const res = await fetch(url, {
-    headers: { Accept: "application/json", "User-Agent": "CareerScoutCloud/1.0 (job aggregator)" },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    headers: { Accept: "application/json", "User-Agent": "CareerScoutCloud/1.0 (job aggregator)", ...headers },
+    signal: AbortSignal.timeout(timeoutMs),
     cache: "no-store",
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -71,6 +70,10 @@ async function getJson(url: string): Promise<unknown> {
 }
 
 // ------------------------------------------------------------------ fetchers
+
+// `partial` = the source answered but some postings could not be read, so absence
+// from this result does not prove a job closed.
+type FetchResult = RawJob[] & { partial?: boolean };
 
 type GreenhouseJob = {
   title: string;
@@ -195,7 +198,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 
 // SmartRecruiters: list India postings (no descriptions), pre-filter by title, then
 // fetch details only for plausible fresher tech/product roles.
-async function fetchSmartRecruiters(src: BoardSource): Promise<RawJob[]> {
+async function fetchSmartRecruiters(src: BoardSource): Promise<FetchResult> {
   const base = `https://api.smartrecruiters.com/v1/companies/${src.board}/postings`;
   const listed: SrListItem[] = [];
   for (let offset = 0; offset < SR_MAX_POSTINGS; offset += 100) {
@@ -207,7 +210,9 @@ async function fetchSmartRecruiters(src: BoardSource): Promise<RawJob[]> {
   const candidates = listed.filter((p) => titleCouldBeFresherTech(cleanTitle(p.name)));
   const details = await mapLimit(candidates, SR_DETAIL_CONCURRENCY, (p) => getJson(`${base}/${p.id}`) as Promise<SrDetail>);
 
-  const jobs: RawJob[] = [];
+  const jobs: FetchResult = [];
+  // A failed detail fetch means we can't tell whether that posting is still open.
+  jobs.partial = details.some((d) => d === null);
   candidates.forEach((p, i) => {
     const d = details[i];
     const link = d?.postingUrl ?? d?.applyUrl;
@@ -308,6 +313,46 @@ async function fetchAdzuna(): Promise<RawJob[]> {
   }));
 }
 
+// Jobicy: free, key-less remote job API. geo=india returns roles open to India/APAC.
+async function fetchJobicy(): Promise<RawJob[]> {
+  const data = (await getJson("https://jobicy.com/api/v2/remote-jobs?count=100&geo=india")) as { jobs?: JobicyJob[] };
+  return (data.jobs ?? []).map(mapJobicy).filter((j): j is RawJob => j !== null);
+}
+
+export const jsearchConfigured = () => Boolean(process.env.JSEARCH_API_KEY);
+
+// JSearch (RapidAPI): Google for Jobs data, i.e. postings from LinkedIn, Indeed, Naukri,
+// Glassdoor and company career sites. Runs only when JSEARCH_API_KEY is set. To stay
+// inside the free plan it makes ONE request per collection run (4 runs/day ≈ 120/month),
+// rotating through these searches.
+const JSEARCH_QUERIES = [
+  "fresher software engineer in India",
+  "software developer intern in India",
+  "entry level data analyst in India",
+  "graduate engineer trainee software in India",
+  "junior frontend developer in India",
+  "associate product manager in India",
+  "junior backend developer in India",
+  "data science intern in India",
+];
+
+export function jsearchQueryFor(now: number): string {
+  return JSEARCH_QUERIES[Math.floor(now / (6 * 3_600_000)) % JSEARCH_QUERIES.length];
+}
+
+async function fetchJSearch(): Promise<RawJob[]> {
+  const query = jsearchQueryFor(Date.now());
+  const data = (await getJson(
+    `https://jsearch.p.rapidapi.com/search-v2?query=${encodeURIComponent(query)}&num_pages=1&country=in&date_posted=month`,
+    { "x-rapidapi-key": process.env.JSEARCH_API_KEY ?? "", "x-rapidapi-host": "jsearch.p.rapidapi.com" },
+    30_000, // JSearch occasionally takes >12s; it runs in parallel and /api/refresh allows 60s
+  )) as { data?: { jobs?: JSearchJob[] } | JSearchJob[] };
+  // search-v2 returns { data: { jobs, cursor } }; the older /search returned { data: [...] }.
+  const jobs = Array.isArray(data.data) ? data.data : data.data?.jobs;
+  if (!Array.isArray(jobs)) throw new Error("unexpected response (check JSEARCH_API_KEY and plan)");
+  return jobs.map(mapJSearch).filter((j): j is RawJob => j !== null);
+}
+
 const FETCHERS = {
   greenhouse: fetchGreenhouse,
   lever: fetchLever,
@@ -315,17 +360,24 @@ const FETCHERS = {
   smartrecruiters: fetchSmartRecruiters,
   himalayas: fetchHimalayas,
   adzuna: fetchAdzuna,
+  jobicy: fetchJobicy,
+  jsearch: fetchJSearch,
 } as const;
 
 // ------------------------------------------------------------------ pipeline
 
 /** Fetch every source and return the filtered, batch-deduplicated jobs. */
 export async function gatherJobs(allSources: BoardSource[] = SOURCES) {
-  const sources = allSources.filter((s) => s.ats !== "adzuna" || adzunaConfigured());
+  const sources = allSources.filter(
+    (s) => (s.ats !== "adzuna" || adzunaConfigured()) && (s.ats !== "jsearch" || jsearchConfigured()),
+  );
   const results = await Promise.allSettled(sources.map((s) => FETCHERS[s.ats](s)));
   const cutoff = new Date(Date.now() - MAX_AGE_DAYS * 86_400_000).toISOString().slice(0, 10);
   const reports: SourceReport[] = [];
   const jobs: JobInsert[] = [];
+  // Direct company boards fully listed this run: source -> url_fps of ALL their postings
+  // (before filtering). A stored job from such a source that is missing here has closed.
+  const listedBySource = new Map<string, Set<string>>();
   const seenUrl = new Set<string>();
   const seenCt = new Set<string>();
 
@@ -336,24 +388,32 @@ export async function gatherJobs(allSources: BoardSource[] = SOURCES) {
       reports.push({ source, fetched: 0, kept: 0, error: String(r.reason instanceof Error ? r.reason.message : r.reason).slice(0, 200) });
       return;
     }
+    const fetched: FetchResult = r.value;
+    if (!AGGREGATOR_KINDS.has(src.ats) && fetched.length > 0 && !fetched.partial) {
+      listedBySource.set(source, new Set(fetched.map((raw) => fingerprints(raw.company, raw.title, null, raw.apply_link).url_fp)));
+    }
     let kept = 0;
     for (const raw of r.value) {
       const title = cleanTitle(raw.title).slice(0, 300);
+      const company = raw.company.trim().slice(0, 300);
+      if (!title || !company) continue; // the jobs table requires 1-300 chars for both
       const track = classifyTrack(title);
       if (!raw.india || !TARGET_TRACKS.has(track) || !/^https?:\/\//i.test(raw.apply_link)) continue;
       if (raw.posted_date && raw.posted_date < cutoff) continue;
       if (!isFresherRole(title, raw.description, raw.level_hint)) continue;
-      const fp = fingerprints(raw.company, title, raw.location, raw.apply_link);
+      if (trustIssue(title, raw.description)) continue;
+      const fp = fingerprints(company, title, raw.location, raw.apply_link);
+      const jobSource = raw.source ?? source;
       if (seenUrl.has(fp.url_fp) || seenCt.has(fp.ct_fp)) continue;
       seenUrl.add(fp.url_fp);
       seenCt.add(fp.ct_fp);
       jobs.push({
         ...fp,
-        company: raw.company,
+        company,
         title,
         location: raw.location,
         posted_date: raw.posted_date,
-        source,
+        source: jobSource,
         apply_link: raw.apply_link,
         description: raw.description,
         track,
@@ -364,7 +424,7 @@ export async function gatherJobs(allSources: BoardSource[] = SOURCES) {
     reports.push({ source, fetched: r.value.length, kept });
   });
 
-  return { jobs, reports };
+  return { jobs, reports, listedBySource };
 }
 
 function chunk<T>(arr: T[], size: number): T[][] {
@@ -380,7 +440,7 @@ export async function collectJobs(): Promise<CollectionResult> {
   const { data: run, error: runError } = await db.from("scrape_runs").insert({}).select("id").single();
   if (runError) throw new Error(`could not start run: ${runError.message}`);
 
-  const { jobs, reports } = await gatherJobs();
+  const { jobs, reports, listedBySource } = await gatherJobs();
 
   // Drop jobs whose url_fp or ct_fp already exists.
   const existingUrl = new Set<string>();
@@ -403,15 +463,20 @@ export async function collectJobs(): Promise<CollectionResult> {
       inserted += count ?? part.length;
       continue;
     }
-    // A concurrent run may have inserted some rows: fall back to row-by-row, skipping duplicates.
+    // A concurrent run may have inserted some rows, or one row may be invalid: fall back
+    // to row-by-row so one bad listing never loses the rest of the run.
     for (const job of part) {
       const { error: rowError } = await db.from("jobs").insert(job);
       if (!rowError) inserted++;
-      else if (rowError.code !== "23505") throw new Error(`insert failed: ${rowError.message}`);
+      else if (rowError.code !== "23505") {
+        const report = reports.find((r) => r.source === job.source) ?? reports.find((r) => job.source.startsWith(r.source.split(":")[0]));
+        if (report) report.error = `skipped "${job.title.slice(0, 60)}": ${rowError.message}`.slice(0, 200);
+      }
     }
   }
 
   const duplicatesRemoved = await removeDuplicateJobs(db);
+  const closedRemoved = await removeClosedJobs(db, listedBySource);
 
   const alerts = reports.filter((r) => r.error).map(({ source, error }) => ({ source, error }));
   await db
@@ -419,7 +484,14 @@ export async function collectJobs(): Promise<CollectionResult> {
     .update({ finished_at: new Date().toISOString(), jobs_found: jobs.length, jobs_new: inserted, source_alerts: alerts })
     .eq("id", run.id);
 
-  return { run_id: run.id, jobs_found: jobs.length, jobs_new: inserted, duplicates_removed: duplicatesRemoved, sources: reports };
+  return {
+    run_id: run.id,
+    jobs_found: jobs.length,
+    jobs_new: inserted,
+    duplicates_removed: duplicatesRemoved,
+    closed_removed: closedRemoved,
+    sources: reports,
+  };
 }
 
 type StoredJob = { id: string; company: string; title: string; is_direct_ats: boolean; first_seen: string };
@@ -472,6 +544,60 @@ export async function removeDuplicateJobs(db: ReturnType<typeof createAdminClien
   for (const part of chunk(toDelete, 200)) {
     const { error } = await db.from("jobs").delete().in("id", part);
     if (error) throw new Error(`duplicate delete failed: ${error.message}`);
+  }
+  return toDelete.length;
+}
+
+// Aggregator postings link to a listing page we can't re-check, so they expire by age.
+const AGGREGATOR_KINDS = new Set(["himalayas", "jobicy", "adzuna", "jsearch"]);
+export const AGGREGATOR_MAX_AGE_DAYS = 60;
+// If a board suddenly "loses" most of its jobs, assume an API glitch rather than mass closure.
+const MAX_CLOSED_SHARE = 0.5;
+
+/**
+ * Delete listings that are no longer open, so nobody applies to a filled role:
+ * - direct company boards: the posting is no longer listed on the board;
+ * - aggregators: posted (or first seen) more than AGGREGATOR_MAX_AGE_DAYS ago.
+ * Jobs a user has acted on (any status other than "new", or a personal note) are kept.
+ */
+export async function removeClosedJobs(
+  db: ReturnType<typeof createAdminClient>,
+  listedBySource: Map<string, Set<string>>,
+): Promise<number> {
+  const candidates: string[] = [];
+
+  for (const [source, listed] of listedBySource) {
+    const { data, error } = await db.from("jobs").select("id, url_fp").eq("source", source);
+    if (error) throw new Error(`closed-job scan failed: ${error.message}`);
+    const gone = data.filter((j) => !listed.has(j.url_fp as string));
+    if (gone.length > 3 && gone.length > data.length * MAX_CLOSED_SHARE) continue;
+    candidates.push(...gone.map((j) => j.id as string));
+  }
+
+  const cutoff = new Date(Date.now() - AGGREGATOR_MAX_AGE_DAYS * 86_400_000);
+  const cutoffDate = cutoff.toISOString().slice(0, 10);
+  for (const kind of AGGREGATOR_KINDS) {
+    const { data, error } = await db
+      .from("jobs")
+      .select("id")
+      .like("source", `${kind}:%`)
+      .or(`posted_date.lt.${cutoffDate},and(posted_date.is.null,first_seen.lt.${cutoff.toISOString()})`);
+    if (error) throw new Error(`stale-job scan failed: ${error.message}`);
+    candidates.push(...data.map((j) => j.id as string));
+  }
+  if (!candidates.length) return 0;
+
+  const keep = new Set<string>();
+  for (const part of chunk(candidates, 200)) {
+    const { data, error } = await db.from("user_jobs").select("job_id, status, user_note").in("job_id", part);
+    if (error) throw new Error(`closed-job scan failed: ${error.message}`);
+    data.filter((r) => r.status !== "new" || r.user_note).forEach((r) => keep.add(r.job_id as string));
+  }
+
+  const toDelete = candidates.filter((id) => !keep.has(id));
+  for (const part of chunk(toDelete, 200)) {
+    const { error } = await db.from("jobs").delete().in("id", part);
+    if (error) throw new Error(`closed-job delete failed: ${error.message}`);
   }
   return toDelete.length;
 }

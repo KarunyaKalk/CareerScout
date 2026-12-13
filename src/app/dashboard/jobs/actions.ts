@@ -18,7 +18,9 @@ const note = z
   .max(10000, "Notes must be 10,000 characters or less.")
   .transform((v) => (v.trim() === "" ? null : v));
 
-const notesSchema = z.object({ fit_notes: note, cover_note: note, user_note: note });
+// score: omitted = unchanged, null = cleared, 1-10 = the user's own rating (overrides Claude's).
+const score = z.number().int().min(1, "Score must be 1-10.").max(10, "Score must be 1-10.").nullable().optional();
+const notesSchema = z.object({ fit_notes: note, cover_note: note, user_note: note, score });
 
 async function upsertMine(jobIdValue: string, fields: Record<string, unknown>): Promise<ActionResult> {
   const user = await requireUser();
@@ -44,5 +46,6 @@ export async function saveJobNotes(id: unknown, notes: unknown): Promise<ActionR
   if (!idParsed.success) return { ok: false, error: "Invalid job." };
   const parsed = notesSchema.safeParse(notes);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0].message };
-  return upsertMine(idParsed.data, parsed.data);
+  const { score: newScore, ...fields } = parsed.data;
+  return upsertMine(idParsed.data, newScore === undefined ? fields : { ...fields, score: newScore });
 }

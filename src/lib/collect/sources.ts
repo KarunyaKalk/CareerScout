@@ -3,7 +3,7 @@
 // tech and product roles, so most postings on each board are filtered out.
 // Add or remove boards here; nothing else changes.
 
-export type AtsKind = "greenhouse" | "lever" | "ashby" | "smartrecruiters" | "himalayas" | "adzuna";
+export type AtsKind = "greenhouse" | "lever" | "ashby" | "smartrecruiters" | "himalayas" | "adzuna" | "jobicy" | "jsearch";
 
 export type BoardSource = {
   ats: AtsKind;
@@ -35,7 +35,27 @@ export const SOURCES: BoardSource[] = [
   { ats: "smartrecruiters", board: "Swiggy", company: "Swiggy" },
   { ats: "smartrecruiters", board: "Experian", company: "Experian" },
   { ats: "smartrecruiters", board: "Freshworks", company: "Freshworks" },
-  // Free aggregators (many companies). Adzuna runs only when ADZUNA_APP_ID/KEY are set.
+  // Added 2026-12-13: large India hiring boards (verified to list India openings).
+  { ats: "greenhouse", board: "highradius", company: "HighRadius" },
+  { ats: "greenhouse", board: "observeai", company: "Observe.AI" },
+  { ats: "greenhouse", board: "databricks", company: "Databricks" },
+  { ats: "greenhouse", board: "mongodb", company: "MongoDB" },
+  { ats: "greenhouse", board: "okta", company: "Okta" },
+  { ats: "greenhouse", board: "zscaler", company: "Zscaler" },
+  { ats: "greenhouse", board: "elastic", company: "Elastic" },
+  { ats: "greenhouse", board: "twilio", company: "Twilio" },
+  { ats: "greenhouse", board: "gitlab", company: "GitLab" },
+  { ats: "greenhouse", board: "toast", company: "Toast" },
+  { ats: "greenhouse", board: "coinbase", company: "Coinbase" },
+  { ats: "lever", board: "nium", company: "Nium" },
+  { ats: "ashby", board: "spotdraft", company: "SpotDraft" },
+  { ats: "smartrecruiters", board: "WesternDigital", company: "Western Digital" },
+  { ats: "smartrecruiters", board: "Continental", company: "Continental" },
+  { ats: "smartrecruiters", board: "AveryDennison", company: "Avery Dennison" },
+  // Aggregators (many companies). Adzuna runs only when ADZUNA_APP_ID/KEY are set;
+  // JSearch (LinkedIn, Indeed, Naukri, Glassdoor via Google for Jobs) only when JSEARCH_API_KEY is set.
   { ats: "himalayas", board: "india", company: "" },
+  { ats: "jobicy", board: "india", company: "" },
   { ats: "adzuna", board: "india", company: "" },
+  { ats: "jsearch", board: "india", company: "" },
 ];

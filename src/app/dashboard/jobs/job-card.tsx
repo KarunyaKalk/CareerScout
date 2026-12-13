@@ -125,6 +125,7 @@ export function JobCard({ job }: { job: JobView }) {
                 fit_notes: mine?.fit_notes ?? "",
                 cover_note: mine?.cover_note ?? "",
                 user_note: mine?.user_note ?? "",
+                score: mine?.score ?? null,
               }}
             />
           </div>

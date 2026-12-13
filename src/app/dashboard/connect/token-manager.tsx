@@ -26,7 +26,7 @@ export function TokenManager({
           className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-60"
         >
           {pending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <KeyRound className="h-4 w-4" aria-hidden />}
-          Create connector credential
+          Create my connection key
         </button>
       </form>
 
@@ -38,18 +38,23 @@ export function TokenManager({
         <div className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4">
           <p className="flex items-start gap-2 text-sm font-medium text-amber-900">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-            Copy this credential now. It is shown only once and CareerScout stores only a hash of it.
+            Copy this command now and run it in step 4. It contains your key, which is shown only once. Keep it
+            private, like a password.
           </p>
-          <CopyField value={state.token} label="Copy token" />
-          <p className="text-xs text-amber-900">Claude Code command with this credential:</p>
           <CopyField value={claudeCodeCommand(mcpUrl, state.token)} label="Copy command" />
+          <details className="text-xs text-amber-900">
+            <summary className="cursor-pointer">Show the key on its own</summary>
+            <div className="mt-2">
+              <CopyField value={state.token} label="Copy key" />
+            </div>
+          </details>
         </div>
       )}
 
       <div>
-        <h3 className="text-sm font-semibold text-slate-700">Your credentials</h3>
+        <h3 className="text-sm font-semibold text-slate-700">Your keys</h3>
         {credentials.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-500">No credentials yet.</p>
+          <p className="mt-2 text-sm text-slate-500">No keys yet.</p>
         ) : (
           <ul className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200">
             {credentials.map((c) => (
