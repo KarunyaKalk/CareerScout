@@ -46,7 +46,16 @@ export async function signup(_prev: AuthState, formData: FormData): Promise<Auth
     ...parsed.data,
     options: { emailRedirectTo: `${siteUrl}/auth/callback` },
   });
+  const accountExists =
+    "An account with this email already exists. Please log in instead.";
+  // With email confirmation off, Supabase reports an existing email as an error.
+  if (error?.code === "user_already_exists") return { error: accountExists, email };
   if (error) return { error: error.message, email };
+  // With confirmation on, Supabase hides existing emails behind a fake success:
+  // the returned user has no identities and no email is sent.
+  if (data.user && data.user.identities?.length === 0) {
+    return { error: accountExists, email };
+  }
 
   // Email confirmation disabled: user is signed in immediately.
   if (data.session) redirect("/dashboard");
