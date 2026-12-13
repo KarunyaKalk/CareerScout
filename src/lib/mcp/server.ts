@@ -192,7 +192,7 @@ export function createMcpServer(userId: string) {
         "List open jobs the user has not scored yet, newest first (postings that have closed are left out). Evaluate each against the profile and save results with submit_scores. Jobs with is_demo=true are fictional demo listings.",
       inputSchema: {
         limit: z.number().int().min(1).max(50).default(20).describe("Max jobs to return (1-50)"),
-        track: z.string().trim().max(50).optional().describe("Optional track filter, e.g. 'software', 'data', 'product'"),
+        track: z.string().trim().max(50).optional().describe("Optional job area filter: 'software', 'data', 'product', 'design' or 'marketing'"),
       },
       annotations: { readOnlyHint: true },
     },

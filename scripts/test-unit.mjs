@@ -33,6 +33,26 @@ test("classifyTrack: tech/product tracks", () => {
   assert.equal(classifyTrack("UX/UI Designer (Fresher)"), "design");
 });
 
+test("classifyTrack: marketing roles, but not sales jobs dressed up as marketing", () => {
+  for (const t of ["Marketing Intern", "Digital Marketing Executive (Fresher)", "SEO Analyst Intern", "Social Media Intern",
+    "Content Writer Intern", "Product Marketing Associate", "Brand Marketing Intern", "Growth Marketing Intern"]) {
+    assert.equal(classifyTrack(t), "marketing", t);
+  }
+  for (const t of ["Sales & Marketing Intern", "Business Development and Marketing Executive", "Telecalling Marketing Executive"]) {
+    assert.notEqual(classifyTrack(t), "marketing", t);
+  }
+  // tech titles are unchanged
+  assert.equal(classifyTrack("Backend Developer Intern"), "software");
+  assert.ok(isFresherRole("Digital Marketing Intern", null));
+  assert.ok(!isFresherRole("Marketing Manager", "5+ years of experience"));
+});
+
+test("trustIssue: commission-only / MLM marketing postings are rejected", () => {
+  assert.ok(trustIssue("Marketing Intern", "This is a commission-based role with unlimited earning potential."));
+  assert.ok(trustIssue("Marketing Executive", "Join our network marketing team."));
+  assert.equal(trustIssue("Digital Marketing Intern", "Run SEO and social campaigns. Stipend: Rs 15,000/month."), null);
+});
+
 test("classifyTrack: out-of-scope roles are not tech", () => {
   for (const t of [
     "Sales Engineer",
@@ -155,6 +175,11 @@ test("analyzeResume infers job areas", () => {
   assert.ok(pm.tracks.includes("product"));
   assert.ok(!pm.tracks.includes("design"));
   assert.deepEqual(analyzeResume("Figma, wireframes and UI/UX case studies").tracks, ["design"]);
+  const mkt = analyzeResume("Digital Marketing Intern at a D2C brand: ran Google Ads and Meta Ads, SEO for the blog, social media marketing, Canva.");
+  assert.deepEqual(mkt.tracks, ["marketing"]);
+  assert.ok(["Digital Marketing", "SEO", "Google Ads", "Meta Ads", "Social Media Marketing"].every((k) => mkt.skills.includes(k)), mkt.skills.join());
+  assert.ok(matchJob({ title: "Marketing Intern", description: null, track: "marketing" }, mkt));
+  assert.equal(matchJob({ title: "Backend Developer Intern", description: "Node.js, PostgreSQL", track: "software" }, mkt), null);
 });
 
 test("matchJob filters by job area or 2+ skills", () => {

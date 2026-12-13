@@ -2,8 +2,8 @@
 // the app never calls an AI model. Pure functions (no server-only) so they can
 // be unit-tested with `node --test`.
 
-export type Track = "software" | "data" | "product" | "design";
-export const RESUME_TRACKS: readonly Track[] = ["software", "data", "product", "design"];
+export type Track = "software" | "data" | "product" | "design" | "marketing";
+export const RESUME_TRACKS: readonly Track[] = ["software", "data", "product", "design", "marketing"];
 export const MAX_RESUMES = 3;
 
 type SkillDef = {
@@ -13,7 +13,7 @@ type SkillDef = {
   pattern?: RegExp; // custom rule for ambiguous names (e.g. "Go", "C", "Excel")
 };
 
-// Skills a B.Tech CSE / early-career tech or product candidate is likely to list.
+// Skills an early-career tech, product or marketing candidate is likely to list.
 const SKILLS: SkillDef[] = [
   // Languages
   { name: "Python", track: "software" },
@@ -113,6 +113,20 @@ const SKILLS: SkillDef[] = [
   { name: "Wireframing", track: "design", aliases: ["wireframing", "wireframes", "prototyping", "prototype"] },
   { name: "Adobe XD", track: "design", aliases: ["adobe xd"] },
   { name: "Design Systems", track: "design", aliases: ["design system", "design systems"] },
+  // Marketing
+  { name: "Digital Marketing", track: "marketing", aliases: ["digital marketing"] },
+  { name: "SEO", track: "marketing", aliases: ["seo", "search engine optimization", "search engine optimisation"] },
+  { name: "SEM", track: "marketing", aliases: ["sem", "search engine marketing"] },
+  { name: "Social Media Marketing", track: "marketing", aliases: ["social media marketing", "social media management", "smm"] },
+  { name: "Content Writing", track: "marketing", aliases: ["content writing", "content creation", "content strategy"] },
+  { name: "Copywriting", track: "marketing", aliases: ["copywriting", "copy writing"] },
+  { name: "Google Ads", track: "marketing", aliases: ["google ads", "google adwords", "adwords"] },
+  { name: "Meta Ads", track: "marketing", aliases: ["meta ads", "facebook ads", "instagram ads"] },
+  { name: "Email Marketing", track: "marketing", aliases: ["email marketing", "mailchimp"] },
+  { name: "Google Analytics", track: "marketing", aliases: ["google analytics", "ga4"] },
+  { name: "HubSpot", track: "marketing", aliases: ["hubspot"] },
+  { name: "Brand Strategy", track: "marketing", aliases: ["brand strategy", "branding", "brand management"] },
+  { name: "Market Research", track: "marketing", aliases: ["market research"] },
 ];
 
 // Role phrases count extra towards a track (e.g. "aspiring Product Manager").
@@ -121,6 +135,7 @@ const ROLE_HINTS: Array<{ track: Track; re: RegExp }> = [
   { track: "data", re: /\b(data (analyst|scientist|science|engineer|engineering)|business analyst|ml engineer|machine learning engineer|ai engineer)\b/gi },
   { track: "product", re: /\b(product (manager|management|analyst|owner)|associate product manager)\b/gi },
   { track: "design", re: /\b(ui\/?ux designer|product designer|ux designer|ui designer|interaction designer)\b/gi },
+  { track: "marketing", re: /\b(marketing (intern|executive|associate|analyst|manager)|digital marketer|seo (analyst|executive|specialist)|social media (manager|executive|intern)|content (writer|strategist|marketer)|growth marketer)\b/gi },
 ];
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
@@ -146,7 +161,7 @@ export function extractSkills(text: string): string[] {
 
 /** Tracks the resume points to: any track with ≥2 signals (skills + role phrases). */
 export function inferTracks(text: string, skills: string[]): Track[] {
-  const points: Record<Track, number> = { software: 0, data: 0, product: 0, design: 0 };
+  const points: Record<Track, number> = { software: 0, data: 0, product: 0, design: 0, marketing: 0 };
   for (const name of skills) {
     const def = BY_NAME.get(name.toLowerCase());
     if (def) points[def.track]++;

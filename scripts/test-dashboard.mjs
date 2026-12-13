@@ -105,7 +105,7 @@ async function action(name, pagePath, args, cookie) {
   if (typeof body === "string") headers["Content-Type"] = "text/plain;charset=UTF-8";
   if (cookie) headers.cookie = cookie;
   const res = await fetch(BASE + pagePath, { method: "POST", headers, body, redirect: "manual" });
-  return { status: res.status, text: await res.text() };
+  return { status: res.status, text: await res.text(), redirect: res.headers.get("x-action-redirect") ?? res.headers.get("location") };
 }
 
 async function mcp(token, name, args = {}) {
@@ -418,8 +418,16 @@ try {
     check("editing detected skills/areas saves", save.text.includes('"ok":true') && (await mine(A.id))[1].tracks.join() === "design");
     const byDesign = await page(`/dashboard/jobs?resume=${r2.id}`, A.cookie);
     check("edited resume filters out non-matching jobs", !fixtures.some((f) => jobIdsIn(byDesign.html).includes(f.id)));
-    const badEdit = await action("saveResumeFilters", "/dashboard/profile", [r2.id, ["x"], ["marketing"]], A.cookie);
-    check("invalid job area rejected", badEdit.text.includes('"ok":false'));
+    const badEdit = await action("saveResumeFilters", "/dashboard/profile", [r2.id, ["x"], ["astrology"]], A.cookie);
+    check("invalid job area rejected", badEdit.text.includes('"ok":false') && (await mine(A.id))[1].tracks.join() === "design");
+    const mktEdit = await action("saveResumeFilters", "/dashboard/profile", [r2.id, ["Figma", "SEO"], ["design", "marketing"]], A.cookie);
+    check("marketing job area accepted", mktEdit.text.includes('"ok":true') && (await mine(A.id))[1].tracks.join() === "design,marketing");
+    const byArea = await page("/dashboard/jobs?track=marketing", A.cookie);
+    const bySoftware = await page("/dashboard/jobs?track=software", A.cookie);
+    // every fixture job is a software job
+    check("Job area filter: marketing hides software jobs, software shows them", byArea.status === 200 && byArea.html.includes('name="track"') && !fixtures.some((f) => jobIdsIn(byArea.html).includes(f.id)) && fixtures.every((f) => jobIdsIn(bySoftware.html).includes(f.id)));
+    const badArea = await page("/dashboard/jobs?track=astrology", A.cookie);
+    check("Job area filter: unknown area ignored", badArea.status === 200 && jobIdsIn(badArea.html).length === allJobs.length);
     const stale = await page(`/dashboard/jobs?resume=${randomUUID()}`, A.cookie);
     check("unknown resume id ignored", stale.status === 200 && jobIdsIn(stale.html).length === allJobs.length);
 
@@ -445,6 +453,28 @@ try {
     check("A revokes -> MCP returns 401", (await mcp(token, "get_profile")).status === 401);
     const connect = await page("/dashboard/connect", A.cookie);
     check("revoked credential shown as revoked", connect.html.includes("Revoked "));
+  }
+
+  console.log("\nSign up (email confirmation off: straight to the dashboard)");
+  {
+    const signupForm = (email, password) => {
+      const fd = new FormData();
+      fd.set("email", email);
+      fd.set("password", password);
+      return [{}, fd];
+    };
+    const email = `careerscout-ui-test-signup-${randomUUID().slice(0, 8)}@example.com`;
+    const ok = await action("signup", "/signup", signupForm(email, randomBytes(12).toString("base64url")));
+    const { data: created } = await admin.auth.admin.listUsers({ perPage: 1000 });
+    const newUser = created.users.find((u) => u.email === email);
+    if (newUser) users.push({ id: newUser.id });
+    check("new account is created and sent to the dashboard", Boolean(newUser) && (ok.redirect ?? "").includes("/dashboard"), `${ok.status} ${ok.redirect}`);
+    const again = await action("signup", "/signup", signupForm(email, randomBytes(12).toString("base64url")));
+    check("same email again -> 'already exists, log in'", again.text.includes("already exists") && !again.redirect);
+    const short = await action("signup", "/signup", signupForm(`careerscout-ui-test-x-${randomUUID().slice(0, 8)}@example.com`, "short"));
+    check("short password rejected", short.text.includes("at least 8 characters") && !short.redirect);
+    const bad = await action("signup", "/signup", signupForm("not-an-email", "longenough123"));
+    check("invalid email rejected", bad.text.includes("valid email") && !bad.redirect);
   }
 } catch (err) {
   failed++;

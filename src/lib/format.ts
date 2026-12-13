@@ -10,6 +10,15 @@ export function formatDate(value: string | null | undefined): string {
   });
 }
 
+// Job areas ("tracks") stored on jobs and resumes.
+export const TRACK_LABELS: Record<string, string> = {
+  software: "Software",
+  data: "Data",
+  product: "Product",
+  design: "Design",
+  marketing: "Marketing",
+};
+
 const SOURCE_NAMES: Record<string, string> = {
   greenhouse: "Greenhouse",
   lever: "Lever",

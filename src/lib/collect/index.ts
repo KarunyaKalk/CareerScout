@@ -26,7 +26,7 @@ import {
 
 export { classifyTrack, dedupeKey, isFresherRole, normalizeUrl } from "./normalize";
 
-// Job collection: fetch public ATS boards -> normalize -> filter (India, tech/product
+// Job collection: fetch public ATS boards -> normalize -> filter (India, tech/product/marketing
 // tracks, fresher 0-1 yrs or internship) -> dedupe (url_fp, ct_fp) -> insert into `jobs` -> log a scrape_run.
 // Runs with the service role; called by /api/refresh (cron) and refresh_jobs (MCP).
 
@@ -238,9 +238,9 @@ async function fetchSmartRecruiters(src: BoardSource): Promise<FetchResult> {
 
 // ------------------------------------------------------------------ aggregators
 
-// Searches used for aggregators (fresher tech/product roles). Results still pass
+// Searches used for aggregators (fresher tech/product/marketing roles). Results still pass
 // the same track + fresher filters below.
-const AGGREGATOR_QUERIES = ["software", "developer", "engineer", "data", "product", "design", "intern"];
+const AGGREGATOR_QUERIES = ["software", "developer", "engineer", "data", "product", "design", "intern", "marketing"];
 
 type HimalayasJob = {
   title: string;
@@ -297,7 +297,7 @@ export const adzunaConfigured = () => Boolean(process.env.ADZUNA_APP_ID && proce
 async function fetchAdzuna(): Promise<RawJob[]> {
   const id = encodeURIComponent(process.env.ADZUNA_APP_ID ?? "");
   const key = encodeURIComponent(process.env.ADZUNA_APP_KEY ?? "");
-  const searches = ["fresher software", "software intern", "graduate engineer trainee", "junior developer", "fresher data analyst", "product intern", "associate product manager"];
+  const searches = ["fresher software", "software intern", "graduate engineer trainee", "junior developer", "fresher data analyst", "product intern", "associate product manager", "marketing intern", "digital marketing fresher"];
   const pages = await mapLimit(searches, 3, (what) =>
     getJson(
       `https://api.adzuna.com/v1/api/jobs/in/search/1?app_id=${id}&app_key=${key}&results_per_page=50&max_days_old=30&what=${encodeURIComponent(what)}`,
@@ -343,6 +343,8 @@ const JSEARCH_QUERIES = [
   "associate product manager in India",
   "product intern in India via LinkedIn",
   "data science intern in India",
+  "marketing intern in India via LinkedIn",
+  "digital marketing fresher in India",
 ];
 
 export function jsearchQueryFor(now: number): string {

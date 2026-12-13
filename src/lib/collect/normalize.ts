@@ -8,8 +8,8 @@ export const DESCRIPTION_MAX = 8000;
 export const INDIA_RE =
   /\b(india|bengaluru|bangalore|mumbai|pune|hyderabad|gurgaon|gurugram|delhi|new delhi|ncr|noida|chennai|kolkata|ahmedabad|jaipur|kochi|coimbatore|indore|chandigarh)\b/i;
 
-// Only these tracks are collected: tech and product roles.
-export const TARGET_TRACKS = new Set(["software", "data", "product", "design"]);
+// Only these tracks are collected: tech, product and marketing roles.
+export const TARGET_TRACKS = new Set(["software", "data", "product", "design", "marketing"]);
 
 // Titles that are explicitly for students / new graduates: always kept.
 const FRESHER_TITLE_RE =
@@ -29,6 +29,9 @@ export const MAX_AGE_DAYS = 180;
 
 // Order matters: first match wins (e.g. "Data Engineer" -> data, "UI Test Engineer" -> software).
 const TRACKS: [string, RegExp][] = [
+  // Marketing (checked first so "Brand Marketing" / "Product Marketing" land here). Sales-led
+  // titles ("Sales & Marketing", "Business Development") stay out: they are usually sales jobs.
+  ["marketing", /^(?!.*\b(sales|commission|telecall\w*|business development|bde|annotat\w*|data entry)\b).*\b(marketing|marketer|seo|sem|social media|digital media|content (writ\w*|strateg\w*|creat\w*|market\w*)|copywrit\w*|brand (market\w*|strateg\w*)|campaigns?|performance market\w*|email market\w*|community manag\w*|public relations|communications? (intern|associate|executive))\b/i],
   // Out of scope for a B.Tech CSE fresher feed: data-labelling gigs, data entry,
   // non-UX visual design and non-software engineering.
   ["other", /\b(annotat\w*|raters?|contributors?|data entry|transcri\w*|collectors?|ai trainer|data training|ai data quality|document review|inspection|qc analyst|reviewer|clerk|phd|language (expert|specialist)|data collection|cad|graphic|motion|video|brand|illustrat\w*|vehicles?)\b/i],
@@ -283,7 +286,11 @@ export function trustIssue(title: string, description: string | null | undefined
   if (PAID_SIGNAL.test(withoutDenials)) return "asks candidates to pay";
   if (/\bdata[\s-]entry\b|\bback[\s-]?office\b|\bbanking operations\b/i.test(text) && !/engineer|developer|software|programmer/i.test(title))
     return "clerical role, not tech";
-  if (/\b(ops|operations)\b/i.test(title) && !TECH_TITLE.test(title.replace(/\bbackend\b/i, ""))) return "operations role, not tech";
+  if (/\b(ops|operations)\b/i.test(title) && !TECH_TITLE.test(title.replace(/\bbackend\b/i, "")) && !/marketing/i.test(title))
+    return "operations role, not tech";
+  // Common in fresher "marketing internships": pay only on commission, MLM, door-to-door selling.
+  if (/\bcommission[\s-]*(based|only)\b|\bonly (on )?commission\b|\bnetwork marketing\b|\bmulti[\s-]?level marketing\b|\bmlm\b|\bdoor[\s-]to[\s-]door\b|\btele[\s-]?call\w*/i.test(text))
+    return "commission-only / MLM selling";
   return null;
 }
 
@@ -291,8 +298,8 @@ export function trustIssue(title: string, description: string | null | undefined
 
 /**
  * Collections run every 2 hours, but the free JSearch plan allows 200 requests/month,
- * so JSearch is only called in the runs that start in UTC hours 0, 6, 12 and 18
- * (4/day ≈ 120/month, leaving room for manual refreshes in those hours).
+ * so JSearch is only called in the runs that start in JSEARCH_HOURS_UTC (3/day ≈ 93/month,
+ * leaving room for manual refreshes in those hours).
  */
 export function jsearchDue(now: number): boolean {
   const h = new Date(now).getUTCHours();

@@ -50,6 +50,10 @@ export async function signup(_prev: AuthState, formData: FormData): Promise<Auth
     "An account with this email already exists. Please log in instead.";
   // With email confirmation off, Supabase reports an existing email as an error.
   if (error?.code === "user_already_exists") return { error: accountExists, email };
+  // Supabase's built-in mailer only sends a few confirmation emails per hour.
+  if (error?.code === "over_email_send_rate_limit" || error?.status === 429) {
+    return { error: "Too many sign-ups right now. Please try again in a few minutes.", email };
+  }
   if (error) return { error: error.message, email };
   // With confirmation on, Supabase hides existing emails behind a fake success:
   // the returned user has no identities and no email is sent.

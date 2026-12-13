@@ -8,6 +8,7 @@ import { SCORING_PROMPT } from "@/lib/mcp/connect-instructions";
 import { requireUser } from "@/lib/auth";
 import { getJobsForUser, getResumeOptions, type JobCounts, type JobFilters, type ResumeOption } from "@/lib/jobs";
 import { APPLICATION_STATUSES, STATUS_LABELS, isApplicationStatus } from "@/lib/statuses";
+import { TRACK_LABELS } from "@/lib/format";
 import { JobCard } from "./job-card";
 
 export const metadata: Metadata = { title: "Jobs · CareerScout Cloud" };
@@ -22,12 +23,14 @@ function parseFilters(sp: SearchParams): JobFilters {
   const minScore = Number(first(sp.min_score));
   const status = first(sp.status);
   const view = first(sp.view);
+  const track = first(sp.track);
   return {
     view: view === "closed" || view === "history" ? view : "jobs",
     role: first(sp.role),
     location: first(sp.location),
     minScore: Number.isInteger(minScore) && minScore >= 1 && minScore <= 10 ? minScore : undefined,
     status: isApplicationStatus(status) ? status : undefined,
+    track: track && track in TRACK_LABELS ? track : undefined,
     resume: first(sp.resume),
     sort: first(sp.sort) === "recent" ? "recent" : "relevance",
   };
@@ -67,7 +70,7 @@ async function JobsResults({ searchParams }: { searchParams: Promise<SearchParam
   if (filters.resume && !(filters.resume === "all" ? resumes.length : resumes.some((r) => r.id === filters.resume))) {
     filters.resume = undefined;
   }
-  const filtered = Boolean(filters.role || filters.location || filters.minScore || filters.status || filters.resume);
+  const filtered = Boolean(filters.role || filters.location || filters.minScore || filters.status || filters.track || filters.resume);
   const view = filters.view ?? "jobs";
   const unscored = jobs.filter((j) => j.mine?.score == null).length;
   const demoCount = jobs.filter((j) => j.is_demo).length;
@@ -170,6 +173,7 @@ function viewHref(filters: JobFilters, view: "jobs" | "closed" | "history"): str
   if (filters.location) params.set("location", filters.location);
   if (filters.minScore) params.set("min_score", String(filters.minScore));
   if (filters.status) params.set("status", filters.status);
+  if (filters.track) params.set("track", filters.track);
   if (filters.resume) params.set("resume", filters.resume);
   if (filters.sort === "recent") params.set("sort", "recent");
   const qs = params.toString();
@@ -240,6 +244,15 @@ function Filters({ filters, resumes }: { filters: JobFilters; resumes: ResumeOpt
       <div className="lg:col-span-2">
         <label htmlFor="location" className="text-xs font-medium text-slate-600">Location</label>
         <input id="location" name="location" defaultValue={filters.location} placeholder="e.g. Bengaluru" className={fieldClass} />
+      </div>
+      <div>
+        <label htmlFor="track" className="text-xs font-medium text-slate-600">Job area</label>
+        <select id="track" name="track" defaultValue={filters.track ?? ""} className={fieldClass}>
+          <option value="">All areas</option>
+          {Object.entries(TRACK_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </select>
       </div>
       <div>
         <label htmlFor="min_score" className="text-xs font-medium text-slate-600">Match score</label>

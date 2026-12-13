@@ -57,6 +57,8 @@ export type JobFilters = {
   location?: string;
   minScore?: number;
   status?: ApplicationStatus;
+  /** Job area: software, data, product, design or marketing. */
+  track?: string;
   /** "all" (every uploaded resume) or a resume id. */
   resume?: string;
   sort: JobSort;
@@ -134,6 +136,7 @@ export async function getJobsForUser(
   if (role) query = query.ilike("title", `%${role}%`);
   const location = sanitize(filters.location);
   if (location) query = query.ilike("location", `%${location}%`);
+  if (filters.track) query = query.eq("track", filters.track);
 
   const { data, error } = await query;
   if (error) throw new Error("Failed to load jobs");

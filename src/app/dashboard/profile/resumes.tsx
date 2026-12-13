@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useActionState, useState, useTransition } from "react";
 import { CheckCircle2, FileText, Loader2, Pencil, Search, Trash2, Upload } from "lucide-react";
+import { RESUME_TRACKS } from "@/lib/resume/extract";
+import { TRACK_LABELS } from "@/lib/format";
 import { deleteResume, saveResumeFilters, uploadResume, type ResumeActionState } from "./resume-actions";
 
 export type ResumeItem = {
@@ -14,13 +16,7 @@ export type ResumeItem = {
 };
 
 const MAX = 3;
-const TRACKS = ["software", "data", "product", "design"] as const;
-const TRACK_LABELS: Record<string, string> = {
-  software: "Software",
-  data: "Data",
-  product: "Product",
-  design: "Design",
-};
+const TRACKS = RESUME_TRACKS;
 
 export function Resumes({ resumes }: { resumes: ResumeItem[] }) {
   const [state, formAction, pending] = useActionState<ResumeActionState, FormData>(uploadResume, {});
