@@ -13,6 +13,7 @@ import {
   htmlToText,
   isFresherRole,
   trustIssue,
+  jsearchDue,
   mapJobicy,
   mapJSearch,
   titleCouldBeFresherTech,
@@ -51,7 +52,8 @@ export type CollectionResult = {
   jobs_found: number;
   jobs_new: number;
   duplicates_removed: number;
-  closed_removed: number;
+  closed_marked: number;
+  reopened: number;
   sources: SourceReport[];
 };
 
@@ -323,7 +325,7 @@ export const jsearchConfigured = () => Boolean(process.env.JSEARCH_API_KEY);
 
 // JSearch (RapidAPI): Google for Jobs data, i.e. postings from LinkedIn, Indeed, Naukri,
 // Glassdoor and company career sites. Runs only when JSEARCH_API_KEY is set. To stay
-// inside the free plan it makes ONE request per collection run (4 runs/day ≈ 120/month),
+// inside the free plan it makes ONE request per JSearch run (see jsearchDue: 4/day ≈ 120/month),
 // rotating through these searches.
 const JSEARCH_QUERIES = [
   "fresher software engineer in India",
@@ -369,7 +371,7 @@ const FETCHERS = {
 /** Fetch every source and return the filtered, batch-deduplicated jobs. */
 export async function gatherJobs(allSources: BoardSource[] = SOURCES) {
   const sources = allSources.filter(
-    (s) => (s.ats !== "adzuna" || adzunaConfigured()) && (s.ats !== "jsearch" || jsearchConfigured()),
+    (s) => (s.ats !== "adzuna" || adzunaConfigured()) && (s.ats !== "jsearch" || (jsearchConfigured() && jsearchDue(Date.now()))),
   );
   const results = await Promise.allSettled(sources.map((s) => FETCHERS[s.ats](s)));
   const cutoff = new Date(Date.now() - MAX_AGE_DAYS * 86_400_000).toISOString().slice(0, 10);
@@ -476,7 +478,7 @@ export async function collectJobs(): Promise<CollectionResult> {
   }
 
   const duplicatesRemoved = await removeDuplicateJobs(db);
-  const closedRemoved = await removeClosedJobs(db, listedBySource);
+  const closed = await markClosedJobs(db, listedBySource, jobs);
 
   const alerts = reports.filter((r) => r.error).map(({ source, error }) => ({ source, error }));
   await db
@@ -489,7 +491,8 @@ export async function collectJobs(): Promise<CollectionResult> {
     jobs_found: jobs.length,
     jobs_new: inserted,
     duplicates_removed: duplicatesRemoved,
-    closed_removed: closedRemoved,
+    closed_marked: closed.closed,
+    reopened: closed.reopened,
     sources: reports,
   };
 }
@@ -548,56 +551,72 @@ export async function removeDuplicateJobs(db: ReturnType<typeof createAdminClien
   return toDelete.length;
 }
 
-// Aggregator postings link to a listing page we can't re-check, so they expire by age.
+// Aggregator postings link to a listing page we can't re-check, so they are marked expired by age.
 const AGGREGATOR_KINDS = new Set(["himalayas", "jobicy", "adzuna", "jsearch"]);
 export const AGGREGATOR_MAX_AGE_DAYS = 60;
 // If a board suddenly "loses" most of its jobs, assume an API glitch rather than mass closure.
 const MAX_CLOSED_SHARE = 0.5;
 
 /**
- * Delete listings that are no longer open, so nobody applies to a filled role:
- * - direct company boards: the posting is no longer listed on the board;
- * - aggregators: posted (or first seen) more than AGGREGATOR_MAX_AGE_DAYS ago.
- * Jobs a user has acted on (any status other than "new", or a personal note) are kept.
+ * Mark listings that are no longer open. Jobs are NEVER deleted here: each user is
+ * asked "Did you apply?" in the jobs list, and only a "yes" moves a job to History.
+ * - direct company boards: the posting is no longer listed on the board -> 'delisted'
+ *   (cleared again if the posting comes back);
+ * - aggregators: posted (or first seen) more than AGGREGATOR_MAX_AGE_DAYS ago -> 'expired'.
  */
-export async function removeClosedJobs(
+export async function markClosedJobs(
   db: ReturnType<typeof createAdminClient>,
   listedBySource: Map<string, Set<string>>,
-): Promise<number> {
-  const candidates: string[] = [];
+  gathered: { url_fp: string; ct_fp: string }[],
+): Promise<{ closed: number; reopened: number }> {
+  const now = new Date().toISOString();
 
-  for (const [source, listed] of listedBySource) {
-    const { data, error } = await db.from("jobs").select("id, url_fp").eq("source", source);
-    if (error) throw new Error(`closed-job scan failed: ${error.message}`);
-    const gone = data.filter((j) => !listed.has(j.url_fp as string));
-    if (gone.length > 3 && gone.length > data.length * MAX_CLOSED_SHARE) continue;
-    candidates.push(...gone.map((j) => j.id as string));
+  // 1. Postings that are listed again are open again.
+  const listedUrl = new Set(gathered.map((j) => j.url_fp));
+  for (const set of listedBySource.values()) for (const fp of set) listedUrl.add(fp);
+  const listedCt = new Set(gathered.map((j) => j.ct_fp));
+  const { data: delisted, error: delistedError } = await db
+    .from("jobs")
+    .select("id, url_fp, ct_fp")
+    .eq("closed_reason", "delisted");
+  if (delistedError) throw new Error(`closed-job scan failed: ${delistedError.message}`);
+  const reopen = delisted
+    .filter((j) => listedUrl.has(j.url_fp as string) || listedCt.has(j.ct_fp as string))
+    .map((j) => j.id as string);
+  for (const part of chunk(reopen, 200)) {
+    const { error } = await db.from("jobs").update({ closed_at: null, closed_reason: null }).in("id", part);
+    if (error) throw new Error(`reopen failed: ${error.message}`);
   }
 
+  // 2. Direct-board postings that disappeared from their board.
+  const gone: string[] = [];
+  for (const [source, listed] of listedBySource) {
+    const { data, error } = await db.from("jobs").select("id, url_fp").eq("source", source).is("closed_at", null);
+    if (error) throw new Error(`closed-job scan failed: ${error.message}`);
+    const missing = data.filter((j) => !listed.has(j.url_fp as string));
+    if (missing.length > 3 && missing.length > data.length * MAX_CLOSED_SHARE) continue;
+    gone.push(...missing.map((j) => j.id as string));
+  }
+  for (const part of chunk(gone, 200)) {
+    const { error } = await db.from("jobs").update({ closed_at: now, closed_reason: "delisted" }).in("id", part);
+    if (error) throw new Error(`closed-job update failed: ${error.message}`);
+  }
+
+  // 3. Aggregator postings too old to still be open.
   const cutoff = new Date(Date.now() - AGGREGATOR_MAX_AGE_DAYS * 86_400_000);
   const cutoffDate = cutoff.toISOString().slice(0, 10);
+  let expired = 0;
   for (const kind of AGGREGATOR_KINDS) {
     const { data, error } = await db
       .from("jobs")
-      .select("id")
+      .update({ closed_at: now, closed_reason: "expired" })
       .like("source", `${kind}:%`)
-      .or(`posted_date.lt.${cutoffDate},and(posted_date.is.null,first_seen.lt.${cutoff.toISOString()})`);
-    if (error) throw new Error(`stale-job scan failed: ${error.message}`);
-    candidates.push(...data.map((j) => j.id as string));
-  }
-  if (!candidates.length) return 0;
-
-  const keep = new Set<string>();
-  for (const part of chunk(candidates, 200)) {
-    const { data, error } = await db.from("user_jobs").select("job_id, status, user_note").in("job_id", part);
-    if (error) throw new Error(`closed-job scan failed: ${error.message}`);
-    data.filter((r) => r.status !== "new" || r.user_note).forEach((r) => keep.add(r.job_id as string));
+      .is("closed_at", null)
+      .or(`posted_date.lt.${cutoffDate},and(posted_date.is.null,first_seen.lt.${cutoff.toISOString()})`)
+      .select("id");
+    if (error) throw new Error(`stale-job update failed: ${error.message}`);
+    expired += data.length;
   }
 
-  const toDelete = candidates.filter((id) => !keep.has(id));
-  for (const part of chunk(toDelete, 200)) {
-    const { error } = await db.from("jobs").delete().in("id", part);
-    if (error) throw new Error(`closed-job delete failed: ${error.message}`);
-  }
-  return toDelete.length;
+  return { closed: gone.length + expired, reopened: reopen.length };
 }

@@ -4,6 +4,7 @@ import { refresh } from "next/cache";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { APPLICATION_STATUSES } from "@/lib/statuses";
+import { getJobDescription } from "@/lib/jobs";
 import { createClient } from "@/lib/supabase/server";
 
 // Mutations for the jobs dashboard and tracker. Each action re-verifies the
@@ -48,4 +49,44 @@ export async function saveJobNotes(id: unknown, notes: unknown): Promise<ActionR
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0].message };
   const { score: newScore, ...fields } = parsed.data;
   return upsertMine(idParsed.data, newScore === undefined ? fields : { ...fields, score: newScore });
+}
+
+/**
+ * Answer "Did you apply?" for a job whose posting closed.
+ * - "applied": moves the job to History and marks it Applied (a later stage such as
+ *   Interview or Offer is kept).
+ * - "not_applied": the job stays in the jobs list as it is; the question is not asked again.
+ * - null: undo (from History, the job returns to the list and the question comes back).
+ */
+export async function answerClosedJob(id: unknown, answer: unknown): Promise<ActionResult> {
+  const parsed = z
+    .object({ id: jobId, answer: z.enum(["applied", "not_applied"]).nullable() })
+    .safeParse({ id, answer });
+  if (!parsed.success) return { ok: false, error: "Invalid job or answer." };
+  const user = await requireUser();
+  const supabase = await createClient();
+
+  const fields: Record<string, unknown> = { closed_answer: parsed.data.answer };
+  if (parsed.data.answer === "applied") {
+    const { data: row } = await supabase
+      .from("user_jobs")
+      .select("status")
+      .eq("user_id", user.id)
+      .eq("job_id", parsed.data.id)
+      .maybeSingle();
+    if (!row || row.status === "new" || row.status === "shortlisted") fields.status = "applied";
+  }
+  return upsertMine(parsed.data.id, fields);
+}
+
+/** The job's full description, loaded when its card's "Details" panel opens. */
+export async function loadJobDescription(id: unknown): Promise<{ ok: true; description: string | null } | { ok: false; error: string }> {
+  const parsed = jobId.safeParse(id);
+  if (!parsed.success) return { ok: false, error: "Invalid job." };
+  await requireUser();
+  try {
+    return { ok: true, description: await getJobDescription(parsed.data) };
+  } catch {
+    return { ok: false, error: "Could not load the description." };
+  }
 }

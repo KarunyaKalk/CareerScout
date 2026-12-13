@@ -2,11 +2,11 @@ import type { Metadata } from "next";
 import Form from "next/form";
 import Link from "next/link";
 import { Suspense } from "react";
-import { FlaskConical, SearchX, Sparkles } from "lucide-react";
+import { Archive, Clock, FlaskConical, SearchX, Sparkles } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
 import { SCORING_PROMPT } from "@/lib/mcp/connect-instructions";
 import { requireUser } from "@/lib/auth";
-import { getJobsForUser, getResumeOptions, type JobFilters, type ResumeOption } from "@/lib/jobs";
+import { getJobsForUser, getResumeOptions, type JobCounts, type JobFilters, type ResumeOption } from "@/lib/jobs";
 import { APPLICATION_STATUSES, STATUS_LABELS, isApplicationStatus } from "@/lib/statuses";
 import { JobCard } from "./job-card";
 
@@ -21,7 +21,9 @@ function first(v: string | string[] | undefined): string | undefined {
 function parseFilters(sp: SearchParams): JobFilters {
   const minScore = Number(first(sp.min_score));
   const status = first(sp.status);
+  const view = first(sp.view);
   return {
+    view: view === "closed" || view === "history" ? view : "jobs",
     role: first(sp.role),
     location: first(sp.location),
     minScore: Number.isInteger(minScore) && minScore >= 1 && minScore <= 10 ? minScore : undefined,
@@ -55,19 +57,40 @@ export default function JobsPage({ searchParams }: PageProps<"/dashboard/jobs">)
 async function JobsResults({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const filters = parseFilters(await searchParams);
   const user = await requireUser();
-  const resumes = await getResumeOptions(user.id);
-  // Ignore a resume selection that no longer exists (e.g. it was deleted).
+  // Both queries run in parallel; the resume matcher waits for the resumes itself.
+  const resumesPromise = getResumeOptions(user.id);
+  const [resumes, { jobs, counts }] = await Promise.all([
+    resumesPromise,
+    getJobsForUser(user.id, filters, resumesPromise),
+  ]);
+  // A resume selection that no longer exists (e.g. it was deleted) is ignored.
   if (filters.resume && !(filters.resume === "all" ? resumes.length : resumes.some((r) => r.id === filters.resume))) {
     filters.resume = undefined;
   }
-  const jobs = await getJobsForUser(user.id, filters, resumes);
   const filtered = Boolean(filters.role || filters.location || filters.minScore || filters.status || filters.resume);
+  const view = filters.view ?? "jobs";
   const unscored = jobs.filter((j) => j.mine?.score == null).length;
   const demoCount = jobs.filter((j) => j.is_demo).length;
 
   return (
     <>
+      <ViewTabs filters={filters} counts={counts} />
       <Filters filters={filters} resumes={resumes} />
+
+      {view === "jobs" && counts.closedPending > 0 && (
+        <p className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <Clock className="h-4 w-4 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1">
+            <strong>
+              {counts.closedPending} {counts.closedPending === 1 ? "posting has" : "postings have"} closed.
+            </strong>{" "}
+            Nothing is removed until you tell us you applied.
+          </span>
+          <Link href={viewHref(filters, "closed")} className="font-semibold text-amber-900 underline hover:text-amber-700">
+            Review them
+          </Link>
+        </p>
+      )}
 
       {demoCount > 0 && (
         <p className="mt-6 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -79,7 +102,7 @@ async function JobsResults({ searchParams }: { searchParams: Promise<SearchParam
         </p>
       )}
 
-      {unscored > 0 && !filters.minScore && (
+      {view === "jobs" && unscored > 0 && !filters.minScore && (
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-indigo-900">
           <Sparkles className="h-4 w-4 shrink-0" aria-hidden />
           <span className="min-w-0 flex-1">
@@ -103,9 +126,21 @@ async function JobsResults({ searchParams }: { searchParams: Promise<SearchParam
       {jobs.length === 0 ? (
         <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
           <SearchX className="mx-auto h-8 w-8 text-slate-400" aria-hidden />
-          <h2 className="mt-3 font-semibold">{filtered ? "No jobs match these filters" : "No jobs yet"}</h2>
-          <p className="mt-1 text-sm text-slate-600">
+          <h2 className="mt-3 font-semibold">
             {filtered
+              ? "No jobs match these filters"
+              : view === "history"
+                ? "Your History is empty"
+                : view === "closed"
+                  ? "No closed postings to review"
+                  : "No jobs yet"}
+          </h2>
+          <p className="mt-1 text-sm text-slate-600">
+            {view === "history" && !filtered
+              ? "When a posting closes and you confirm you applied, it moves here."
+              : view === "closed" && !filtered
+                ? "You're all caught up."
+                : filtered
               ? filters.resume
                 ? "Try another resume, or edit its skills and job areas on your Profile page."
                 : "Try a broader role or location, or a lower minimum score."
@@ -128,6 +163,48 @@ async function JobsResults({ searchParams }: { searchParams: Promise<SearchParam
   );
 }
 
+function viewHref(filters: JobFilters, view: "jobs" | "closed" | "history"): string {
+  const params = new URLSearchParams();
+  if (view !== "jobs") params.set("view", view);
+  if (filters.role) params.set("role", filters.role);
+  if (filters.location) params.set("location", filters.location);
+  if (filters.minScore) params.set("min_score", String(filters.minScore));
+  if (filters.status) params.set("status", filters.status);
+  if (filters.resume) params.set("resume", filters.resume);
+  if (filters.sort === "recent") params.set("sort", "recent");
+  const qs = params.toString();
+  return qs ? `/dashboard/jobs?${qs}` : "/dashboard/jobs";
+}
+
+function ViewTabs({ filters, counts }: { filters: JobFilters; counts: JobCounts }) {
+  const current = filters.view ?? "jobs";
+  const tabs = [
+    { view: "jobs" as const, label: "All jobs", icon: null, count: null },
+    { view: "closed" as const, label: "Closed · did you apply?", icon: Clock, count: counts.closedPending },
+    { view: "history" as const, label: "History", icon: Archive, count: counts.history },
+  ];
+  return (
+    <nav aria-label="Job lists" className="mt-6 flex flex-wrap gap-2 border-b border-slate-200">
+      {tabs.map(({ view, label, icon: Icon, count }) => (
+        <Link
+          key={view}
+          href={viewHref(filters, view)}
+          aria-current={current === view ? "page" : undefined}
+          className={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium ${
+            current === view ? "border-indigo-600 text-indigo-700" : "border-transparent text-slate-600 hover:text-slate-900"
+          }`}
+        >
+          {Icon && <Icon className="h-3.5 w-3.5" aria-hidden />}
+          {label}
+          {count != null && count > 0 && (
+            <span className="rounded-full bg-slate-100 px-1.5 text-xs font-semibold text-slate-700">{count}</span>
+          )}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 const fieldClass =
   "mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none";
 
@@ -136,8 +213,9 @@ function Filters({ filters, resumes }: { filters: JobFilters; resumes: ResumeOpt
     <Form
       action="/dashboard/jobs"
       key={JSON.stringify(filters)}
-      className="mt-6 grid gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-6"
+      className="mt-4 grid gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-6"
     >
+      {filters.view && filters.view !== "jobs" && <input type="hidden" name="view" value={filters.view} />}
       <div className="lg:col-span-2">
         <label htmlFor="resume" className="text-xs font-medium text-slate-600">Match my resume</label>
         {resumes.length > 0 ? (
@@ -192,7 +270,7 @@ function Filters({ filters, resumes }: { filters: JobFilters; resumes: ResumeOpt
         <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500">
           Apply filters
         </button>
-        <Link href="/dashboard/jobs" className="text-sm font-medium text-slate-600 hover:text-slate-900">Reset</Link>
+        <Link href={viewHref({ sort: "relevance" }, filters.view ?? "jobs")} className="text-sm font-medium text-slate-600 hover:text-slate-900">Reset</Link>
       </div>
     </Form>
   );

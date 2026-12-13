@@ -286,3 +286,14 @@ export function trustIssue(title: string, description: string | null | undefined
   if (/\b(ops|operations)\b/i.test(title) && !TECH_TITLE.test(title.replace(/\bbackend\b/i, ""))) return "operations role, not tech";
   return null;
 }
+
+// ------------------------------------------------------------------ schedule
+
+/**
+ * Collections run every 2 hours, but the free JSearch plan allows 200 requests/month,
+ * so JSearch is only called in the runs that start in UTC hours 0, 6, 12 and 18
+ * (4/day ≈ 120/month, leaving room for manual refreshes in those hours).
+ */
+export function jsearchDue(now: number): boolean {
+  return new Date(now).getUTCHours() % 6 === 0;
+}

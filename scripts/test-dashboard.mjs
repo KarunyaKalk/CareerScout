@@ -37,9 +37,26 @@ if (!SUPABASE_URL || !ANON_KEY || !SERVICE_KEY) {
 const BASE = (process.argv[2] ?? "http://localhost:3000").replace(/\/$/, "");
 const admin = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
 
-const manifest = JSON.parse(readFileSync(".next/server/server-reference-manifest.json", "utf8"));
 const ACTIONS = {};
-for (const [id, entry] of Object.entries(manifest.node ?? {})) ACTIONS[entry.exportedName] = id;
+const IS_LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(BASE);
+if (IS_LOCAL) {
+  const manifest = JSON.parse(readFileSync(".next/server/server-reference-manifest.json", "utf8"));
+  for (const [id, entry] of Object.entries(manifest.node ?? {})) ACTIONS[entry.exportedName] = id;
+}
+
+// A deployed build has its own action ids: read them from the client chunks the
+// pages load (createServerReference("<id>", ..., "<exportName>")).
+async function discoverLiveActions(cookie) {
+  const chunks = new Set();
+  for (const path of ["/login", "/signup", "/dashboard", "/dashboard/jobs", "/dashboard/tracker", "/dashboard/profile", "/dashboard/connect"]) {
+    const html = await (await fetch(BASE + path, { headers: { cookie } })).text();
+    for (const m of html.matchAll(/\/_next\/static\/[^"'\s]+?\.js/g)) chunks.add(m[0]);
+  }
+  for (const src of chunks) {
+    const js = await (await fetch(BASE + src)).text();
+    for (const m of js.matchAll(/createServerReference\)?\("([0-9a-f]{40,})",[^)]*?"(\w+)"\)/g)) ACTIONS[m[2]] = m[1];
+  }
+}
 
 let passed = 0;
 let failed = 0;
@@ -108,10 +125,11 @@ const myRow = async (userId, jobId) =>
 // ------------------------------------------------------------------ tests
 const users = [];
 try {
-  console.log(`App: ${BASE}  (actions found: ${Object.keys(ACTIONS).length})\n`);
   const A = await createUser("a");
   const B = await createUser("b");
   users.push(A, B);
+  if (!IS_LOCAL) await discoverLiveActions(A.cookie);
+  console.log(`App: ${BASE}  (actions found: ${Object.keys(ACTIONS).length})\n`);
 
   // Our own temporary jobs, so the suite doesn't depend on collected listings.
   const fixtures = await createFixtureJobs(admin, 6);
@@ -255,6 +273,68 @@ try {
 
     const dash = await page("/dashboard", A.cookie);
     check("dashboard top matches lists scored jobs", dash.html.includes(j1.title) && !dash.html.includes("No scored jobs yet"));
+  }
+
+  console.log("\nClosed postings: kept until the user says they applied, then History");
+  {
+    const [c1, c2] = [fixtures[3], fixtures[4]];
+    await admin.from("jobs").update({ closed_at: new Date().toISOString(), closed_reason: "delisted" }).in("id", [c1.id, c2.id]);
+    const list = await page("/dashboard/jobs", A.cookie);
+    const ids = jobIdsIn(list.html);
+    check("closed jobs still listed (not deleted)", ids.includes(c1.id) && ids.includes(c2.id));
+    check("closed jobs listed after open ones", ids.indexOf(c1.id) > ids.indexOf(fixtures[0].id));
+    check("asks 'Have you applied to it?'", list.html.includes("Have you applied to it?") && list.html.includes("Posting closed"));
+    check("banner: nothing removed until you say you applied", list.html.includes("Nothing is removed until you tell us you applied."));
+    const closedView = jobIdsIn((await page("/dashboard/jobs?view=closed", A.cookie)).html);
+    check("closed tab lists them", closedView.includes(c1.id) && closedView.includes(c2.id) && !closedView.includes(fixtures[0].id));
+
+    const no = await action("answerClosedJob", "/dashboard/jobs", [c1.id, "not_applied"], A.cookie);
+    const noRow = await myRow(A.id, c1.id);
+    check("answer 'no' saved, status unchanged", no.text.includes('"ok":true') && noRow?.status === "new");
+    const afterNo = await page("/dashboard/jobs", A.cookie);
+    check("'no' keeps the job in the list", jobIdsIn(afterNo.html).includes(c1.id));
+    check("'no' stops asking", !jobIdsIn((await page("/dashboard/jobs?view=closed", A.cookie)).html).includes(c1.id));
+
+    const yes = await action("answerClosedJob", "/dashboard/jobs", [c2.id, "applied"], A.cookie);
+    check("answer 'yes' marks it applied", yes.text.includes('"ok":true') && (await myRow(A.id, c2.id))?.status === "applied");
+    check("'yes' moves it out of the list", !jobIdsIn((await page("/dashboard/jobs", A.cookie)).html).includes(c2.id));
+    const history = await page("/dashboard/jobs?view=history", A.cookie);
+    check("'yes' keeps it in History", jobIdsIn(history.html).includes(c2.id) && history.html.includes("In History"));
+    check("job row still stored", (await admin.from("jobs").select("id").eq("id", c2.id)).data?.length === 1);
+
+    // Later stages are kept when answering yes.
+    await action("updateApplicationStatus", "/dashboard/jobs", [c1.id, "interview"], A.cookie);
+    await action("answerClosedJob", "/dashboard/jobs", [c1.id, "applied"], A.cookie);
+    check("'yes' keeps a later stage (interview)", (await myRow(A.id, c1.id))?.status === "interview");
+
+    const bad = await action("answerClosedJob", "/dashboard/jobs", [c1.id, "maybe"], A.cookie);
+    check("invalid answer rejected", bad.text.includes('"ok":false'));
+    const bJobs = await page("/dashboard/jobs", B.cookie);
+    check("other users still asked (answers are per user)", jobIdsIn(bJobs.html).includes(c2.id) && bJobs.html.includes("Have you applied to it?"));
+
+    const undo = await action("answerClosedJob", "/dashboard/jobs", [c2.id, null], A.cookie);
+    check("undo returns it from History", undo.text.includes('"ok":true') && jobIdsIn((await page("/dashboard/jobs", A.cookie)).html).includes(c2.id));
+
+    const fresh = await mcp(token, "list_new_jobs", { limit: 50 });
+    const freshIds = (fresh.data?.jobs ?? []).map((j) => j.id);
+    check("MCP list_new_jobs skips closed postings", fresh.status === 200 && !freshIds.includes(c1.id) && !freshIds.includes(c2.id) && freshIds.includes(fixtures[5].id));
+    // Leave both open and out of History so later sections see every fixture job.
+    await action("answerClosedJob", "/dashboard/jobs", [c1.id, null], A.cookie);
+    await admin.from("jobs").update({ closed_at: null, closed_reason: null }).in("id", [c1.id, c2.id]);
+  }
+
+  console.log("\nSpeed: descriptions load on demand");
+  {
+    const list = await page("/dashboard/jobs", A.cookie);
+    check("job descriptions not sent with the list", !list.html.includes("Temporary job created by the CareerScout test suite"));
+    const d = await action("loadJobDescription", "/dashboard/jobs", [fixtures[0].id], A.cookie);
+    check("description loads when Details opens", d.text.includes("Temporary job created by the CareerScout test suite"));
+    const badId = await action("loadJobDescription", "/dashboard/jobs", ["not-a-uuid"], A.cookie);
+    check("invalid job id rejected", badId.text.includes('"ok":false'));
+    const anonDesc = await action("loadJobDescription", "/dashboard/jobs", [fixtures[0].id]);
+    check("signed-out description request refused", !anonDesc.text.includes("Temporary job created by the CareerScout test suite"));
+    const resumeView = await page("/dashboard/jobs?resume=all", A.cookie);
+    check("resume filter page still renders", resumeView.status === 200);
   }
 
   console.log("\nIsolation and auth");

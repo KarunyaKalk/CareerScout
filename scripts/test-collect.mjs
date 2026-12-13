@@ -1,5 +1,6 @@
-// Live test of closed/stale job removal: plants 4 temporary jobs, runs a collection via
-// POST <baseUrl>/api/refresh, checks which were removed, then cleans up.
+// Live test of closed/stale job handling: plants 4 temporary jobs, runs a collection via
+// POST <baseUrl>/api/refresh, checks that closed postings are MARKED (never deleted),
+// then cleans up.
 // Run: npm run test:collect -- http://localhost:3000   (needs .env.local with service role key + CRON_SECRET)
 import { createClient } from "@supabase/supabase-js";
 import { randomBytes } from "node:crypto";
@@ -19,13 +20,26 @@ if (error) throw error;
 const id = (n) => ins.find((r) => r.title.includes(n)).id;
 const { data: u } = await a.auth.admin.createUser({ email: `closed-test-${run}@example.com`, password: hex(), email_confirm: true });
 await a.from("user_jobs").insert({ user_id: u.user.id, job_id: id("closed-shortlisted"), status: "shortlisted", score: 8 });
-// a scored-but-untouched job is still removed when closed
 const res = await fetch(`${process.argv[2] ?? "http://localhost:3000"}/api/refresh`, { method: "POST", headers: { Authorization: `Bearer ${process.env.CRON_SECRET}` } });
 const body = await res.json();
 console.log("refresh", res.status, JSON.stringify({ ...body, sources: undefined, result: { ...(body.result ?? {}), sources: undefined } }));
-const { data: left } = await a.from("jobs").select("title").in("id", ins.map((r) => r.id));
-const has = (n) => left.some((r) => r.title.includes(n));
-const checks = [["closed untracked job removed", !has("closed-untracked")], ["closed but shortlisted job kept", has("closed-shortlisted")], ["60+ day aggregator job removed", !has("aggregator-old")], ["fresh aggregator job kept", has("aggregator-fresh")]];
+const { data: left } = await a.from("jobs").select("title, closed_at, closed_reason").in("id", ins.map((r) => r.id));
+const row = (n) => left.find((r) => r.title.includes(n));
+const { data: mine } = await a.from("user_jobs").select("status, score").eq("user_id", u.user.id).eq("job_id", id("closed-shortlisted")).single();
+const checks = [
+  ["refresh succeeded", res.status === 200 && body.ok === true],
+  ["no job deleted (all 4 still stored)", left.length === 4],
+  ["delisted board job marked closed", row("closed-untracked")?.closed_reason === "delisted" && Boolean(row("closed-untracked")?.closed_at)],
+  ["delisted shortlisted job marked closed, kept", row("closed-shortlisted")?.closed_reason === "delisted"],
+  ["user's status + score untouched", mine?.status === "shortlisted" && mine?.score === 8],
+  ["60+ day aggregator job marked expired", row("aggregator-old")?.closed_reason === "expired"],
+  ["fresh aggregator job still open", row("aggregator-fresh") && row("aggregator-fresh").closed_at === null],
+];
+// A second run must not touch already-closed jobs again (closed_at stays the first time).
+const firstClosedAt = row("closed-untracked")?.closed_at;
+const res2 = await fetch(`${process.argv[2] ?? "http://localhost:3000"}/api/refresh`, { method: "POST", headers: { Authorization: `Bearer ${process.env.CRON_SECRET}` } });
+const { data: again } = await a.from("jobs").select("title, closed_at").in("id", ins.map((r) => r.id));
+checks.push(["second run: closed_at unchanged, nothing deleted", res2.status === 200 && again.length === 4 && again.find((r) => r.title.includes("closed-untracked"))?.closed_at === firstClosedAt]);
 for (const [n, ok] of checks) console.log(ok ? "  PASS " : "  FAIL ", n);
 const failed = checks.filter(([, ok]) => !ok).length;
 await a.from("jobs").delete().in("id", ins.map((r) => r.id));

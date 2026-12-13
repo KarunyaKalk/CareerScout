@@ -17,6 +17,7 @@ import {
   mapJSearch,
   publisherSlug,
   trustIssue,
+  jsearchDue,
 } from "../src/lib/collect/normalize.ts";
 import { sourceLabel } from "../src/lib/format.ts";
 
@@ -279,4 +280,13 @@ test("trustIssue: rejects pay-to-join and clerical roles, keeps real tech roles"
   assert.equal(trustIssue("Product Operations Associate", "Work with PMs."), null);
   assert.equal(trustIssue("Software Developer Intern", "Includes some data entry for test fixtures."), null);
   assert.equal(trustIssue("Backend Engineer (Fresher)", null), null);
+});
+
+test("jsearchDue: only 4 of the 12 two-hourly runs call JSearch (free-plan quota)", () => {
+  const runs = Array.from({ length: 12 }, (_, i) => Date.UTC(2026, 11, 13, i * 2, 3));
+  assert.deepEqual(runs.filter(jsearchDue).map((t) => new Date(t).getUTCHours()), [0, 6, 12, 18]);
+  assert.equal(jsearchDue(Date.UTC(2026, 11, 13, 6, 59)), true); // a delayed cron run still counts
+  assert.equal(jsearchDue(Date.UTC(2026, 11, 13, 7, 0)), false);
+  // 4 runs/day for 31 days stays under the 200/month plan
+  assert.ok(4 * 31 < 200);
 });

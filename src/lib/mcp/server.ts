@@ -18,7 +18,7 @@ const REFRESH_MIN_INTERVAL_MS = 30 * 60 * 1000;
 
 
 const JOB_COLUMNS =
-  "id, company, title, location, posted_date, source, apply_link, description, track, is_direct_ats, first_seen";
+  "id, company, title, location, posted_date, source, apply_link, description, track, is_direct_ats, first_seen, closed_at";
 const USER_JOB_COLUMNS = "job_id, score, fit_notes, cover_note, status, user_note, scored_at, updated_at";
 const DESCRIPTION_LIMIT = 4000;
 
@@ -60,6 +60,8 @@ type JobRow = {
   track: string | null;
   is_direct_ats: boolean;
   first_seen: string;
+  /** Set when the posting closed; the job is kept until the user confirms they applied. */
+  closed_at: string | null;
 };
 
 function presentJob(job: JobRow, includeDescription = true) {
@@ -187,7 +189,7 @@ export function createMcpServer(userId: string) {
     {
       title: "List new jobs",
       description:
-        "List jobs the user has not scored yet, newest first. Evaluate each against the profile and save results with submit_scores. Jobs with is_demo=true are fictional demo listings.",
+        "List open jobs the user has not scored yet, newest first (postings that have closed are left out). Evaluate each against the profile and save results with submit_scores. Jobs with is_demo=true are fictional demo listings.",
       inputSchema: {
         limit: z.number().int().min(1).max(50).default(20).describe("Max jobs to return (1-50)"),
         track: z.string().trim().max(50).optional().describe("Optional track filter, e.g. 'software', 'data', 'product'"),
@@ -207,6 +209,7 @@ export function createMcpServer(userId: string) {
         let query = db
           .from("jobs")
           .select(JOB_COLUMNS, { count: "exact" })
+          .is("closed_at", null)
           .order("first_seen", { ascending: false })
           .limit(limit);
         if (scoredIds.length) query = query.not("id", "in", `(${scoredIds.join(",")})`);

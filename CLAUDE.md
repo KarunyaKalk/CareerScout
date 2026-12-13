@@ -54,11 +54,12 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 
 - `supabase/migrations/001_initial_schema.sql` — tables, constraints, indexes, RLS, grants, signup trigger
 - `supabase/migrations/002_resumes.sql` — `resumes` (≤3 per user via trigger, owner-only RLS): extracted text + detected skills/tracks
+- `supabase/migrations/003_closed_jobs_history.sql` — `jobs.closed_at/closed_reason` ('delisted'|'expired'), `user_jobs.closed_answer` ('applied'|'not_applied')
 - `src/lib/supabase/client.ts` — browser client (anon key, RLS)
 - `src/lib/supabase/server.ts` — server client acting as the signed-in user (RLS applies)
 - `src/lib/supabase/admin.ts` — service-role client, `server-only`, bypasses RLS; trusted server code only
 - `src/lib/supabase/proxy.ts` + `src/proxy.ts` — session refresh + optimistic redirects (Next 16 `proxy`, not middleware)
-- `src/lib/auth.ts` — `requireUser()` DAL; call in every protected page/action/route handler
+- `src/lib/auth.ts` — `requireUser()` DAL (`getClaims()`: local ES256 JWT check, no Auth round trip); call in every protected page/action/route handler
 - `src/app/(auth)/` — login, signup, Server Actions (`login`, `signup`, `logout`)
 - `src/app/auth/callback/route.ts` — email confirmation handler
 - `src/app/dashboard/` — protected dashboard: layout + nav, overview, `profile/` (form + Server Action, RLS), `connect/` (non-technical 6-step setup guide with live progress, connection keys, copyable scoring prompt `SCORING_PROMPT` in `lib/mcp/connect-instructions.ts`, FAQ)
@@ -68,14 +69,15 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - `src/lib/jobs.ts` — web data layer (RLS client): `getJobsForUser` (filters + relevance/recency sort), `getTrackedJobs`, `getDashboardStats`
 - `src/lib/statuses.ts` — status list/labels/styles shared by UI, actions and MCP
 - `src/lib/format.ts` — `sourceLabel`, `linkHost` (Apply button shows the destination host)
-- `src/app/dashboard/jobs/` — jobs list (title + "Apply now" open the job's apply_link in a new tab), URL-based filters (`role, location, min_score, status, sort`), job card, notes editor, status select, Server Actions `saveJobNotes` / `updateApplicationStatus`
+- `src/app/dashboard/jobs/` — jobs list (title + "Apply now" open the job's apply_link in a new tab), tabs `view=jobs|closed|history`, URL-based filters (`role, location, min_score, status, sort`), job card (description lazy-loaded via `loadJobDescription`; lists never carry descriptions), notes editor, status select, Server Actions `saveJobNotes` / `updateApplicationStatus` / `answerClosedJob` / `loadJobDescription`
 - `src/app/dashboard/tracker/` — Kanban board (drag-and-drop + per-card status menu, optimistic with rollback)
 - `src/app/dashboard/error.tsx` — error boundary for dashboard pages (`retry` prop)
 - `src/lib/collect/` — job collection: `sources.ts` (Greenhouse/Lever/Ashby/SmartRecruiters company boards + aggregators Himalayas + Jobicy (no key), Adzuna (only if `ADZUNA_APP_ID/KEY` set) and JSearch = LinkedIn/Indeed/Naukri/Glassdoor via Google for Jobs (only if `JSEARCH_API_KEY` set; 1 request per run to fit the free plan; source stored as `jsearch:<publisher>`); edit to add companies. Pure response mappers `mapJobicy`/`mapJSearch` live in `normalize.ts` and are unit-tested. LinkedIn is never scraped directly), `index.ts` (fetch → India + tech/product tracks only + fresher filter: intern/graduate titles, or non-senior title with ≤1 yr experience in description / ATS entry level; 180-day max age → url_fp/ct_fp dedupe → insert → `scrape_runs` log)
 - `src/lib/resume/` — `extract.ts` (pure keyword skill dictionary → skills + tracks, `matchJob`: job fits if its track is a resume track or it mentions ≥2 resume skills), `read-file.ts` (PDF via `unpdf` / .txt, 4 MB max; file itself not stored)
 - `src/app/dashboard/profile/resumes.tsx` + `resume-actions.ts` — upload (max 3), edit detected skills/job areas, delete; jobs page `?resume=<id>|all` filter shows "Resume match" chips; MCP `get_profile` returns resumes
 - `src/app/api/refresh/route.ts` — `POST` with `Authorization: Bearer $CRON_SECRET` runs a collection
-- `.github/workflows/collect-jobs.yml` — cron every 6h (+ manual run); needs repo secrets `APP_URL`, `CRON_SECRET`
+- `.github/workflows/collect-jobs.yml` — cron every 2h (+ manual run); JSearch only runs at 00/06/12/18 UTC (`jsearchDue`, 200 req/month free plan); needs repo secrets `APP_URL`, `CRON_SECRET`
+- `vercel.json` — functions pinned to `bom1` (Mumbai), same region as the Supabase project (ap-south-1)
 - `scripts/test-dashboard.mjs` — functional test calling real Server Actions over HTTP (run against `next start` of the current build; action ids differ in dev)
 - `scripts/fixtures.mjs` — temporary `source = 'test_fixture'` jobs created/deleted by both live suites (tests never depend on collected jobs)
 - `scripts/test-mcp.mjs` — live end-to-end test (`npm run test:mcp -- <baseUrl>`); creates & deletes 2 temp users
@@ -90,7 +92,7 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 
 ## Data & security rules
 
-- `jobs` is global: authenticated users read; only service role writes. Dedupe via unique `url_fp` (URL hash, tracking params stripped, job-id params kept) and `ct_fp` (hash of `dedupeKey` = normalized company | normalized title, location/source-independent). Every collection run also calls `removeDuplicateJobs` (keeps tracked > direct ATS > oldest; never deletes a job in any user's `user_jobs`) and `removeClosedJobs` (direct-board jobs no longer listed on their board, aggregator jobs >60 days old; skips boards that lose >50%, partial SmartRecruiters fetches, and jobs a user acted on: status ≠ new or a personal note).
+- `jobs` is global: authenticated users read; only service role writes. Dedupe via unique `url_fp` (URL hash, tracking params stripped, job-id params kept) and `ct_fp` (hash of `dedupeKey` = normalized company | normalized title, location/source-independent). Every collection run also calls `removeDuplicateJobs` (keeps tracked > direct ATS > oldest; never deletes a job in any user's `user_jobs`) and `markClosedJobs`. **Closed jobs are never deleted** (user's rule, 2026-12-13): direct-board jobs no longer listed get `closed_reason='delisted'` (cleared if the posting comes back), aggregator jobs >60 days old get `'expired'`; boards that lose >50% at once and partial SmartRecruiters fetches are skipped. The jobs page asks each user "Have you applied?": yes → `closed_answer='applied'`, status → applied (later stages kept), job moves to the History tab (`?view=history`, undoable); no → stays in the list, not asked again. MCP `list_new_jobs` skips closed jobs.
 - `user_jobs` (PK `user_id, job_id`) holds score (1–10), fit_notes, cover_note, status, user_note — owner-only RLS, all editable.
 - Statuses: `new, shortlisted, applied, interview, offer, rejected, archived` (text + CHECK).
 - `scrape_runs`, `connector_credentials`: RLS on, no policies, no client grants → service role only.
@@ -112,7 +114,7 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - [x] Project scaffold, dependencies, landing page
 - [x] Supabase schema + RLS + seed (not yet applied to a remote project)
 - [x] Email/password Auth, proxy session refresh, protected dashboard
-- [x] Job collection (~39 company boards + Himalayas + Jobicy + JSearch (LinkedIn/Shine/etc. via RapidAPI, 1 request per run) → ~95 India fresher/intern tech+product jobs; gig/annotation/graphic-design roles excluded) + dedupe + closed/stale removal + GitHub Actions cron (50/50 MCP, 76/76 dashboard, 4/4 collect tests)
+- [x] Job collection (~39 company boards + Himalayas + Jobicy + JSearch (LinkedIn/Shine/etc. via RapidAPI, 1 request per run) → ~95 India fresher/intern tech+product jobs; gig/annotation/graphic-design roles excluded) + dedupe + closed/stale marking (never deleted; ask-then-History) + GitHub Actions cron every 2h (50/50 MCP, 98/98 dashboard, 8/8 collect, 24 unit tests)
 - [x] MCP server + 7 tools, connector credentials, profile form, Connect Claude page (50/50 live tests; verified with MCP SDK client and Claude Code)
 - [x] Jobs dashboard, editable notes, Kanban tracker, overview stats (52/52 functional tests + 50/50 MCP regression)
 - [x] Resume upload (≤3, PDF/.txt) → keyword-detected skills/job areas as a jobs filter + in MCP get_profile
@@ -127,4 +129,5 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - `npm run build` — production build
 - `npm run build && npx next start -p 3124` then `npm run test:dashboard -- http://localhost:3124` — UI + Server Action tests
 - `npm run test:mcp -- http://localhost:3000` — live MCP + isolation tests (needs .env.local with service role key)
-- `npm run test:collect -- http://localhost:3000` — closed/stale job removal (plants + cleans temp jobs; runs a real collection)
+- `npm run test:collect -- http://localhost:3000` — closed/stale job marking, nothing deleted (plants + cleans temp jobs; runs 2 real collections)
+- `npm run test:dashboard -- https://career-scout-pink.vercel.app` also works against a deployment (action ids are read from the live client chunks)
