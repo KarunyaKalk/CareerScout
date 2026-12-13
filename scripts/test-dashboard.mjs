@@ -49,8 +49,14 @@ if (IS_LOCAL) {
 async function discoverLiveActions(cookie) {
   const chunks = new Set();
   for (const path of ["/login", "/signup", "/dashboard", "/dashboard/jobs", "/dashboard/tracker", "/dashboard/profile", "/dashboard/connect"]) {
-    const html = await (await fetch(BASE + path, { headers: { cookie } })).text();
+    // Signed-in visitors are redirected away from /login and /signup, so read those signed out.
+    const signedOut = path === "/login" || path === "/signup";
+    const html = await (await fetch(BASE + path, { headers: signedOut ? {} : { cookie } })).text();
     for (const m of html.matchAll(/\/_next\/static\/[^"'\s]+?\.js/g)) chunks.add(m[0]);
+    // login/signup actions are passed from the server page as a prop, so their id is only in
+    // the page's RSC payload (each of these pages has exactly one action).
+    const propAction = signedOut && /\\?"id\\?":\\?"([0-9a-f]{40,})\\?",\\?"bound\\?":null/.exec(html);
+    if (propAction) ACTIONS[path.slice(1)] = propAction[1];
   }
   for (const src of chunks) {
     const js = await (await fetch(BASE + src)).text();
