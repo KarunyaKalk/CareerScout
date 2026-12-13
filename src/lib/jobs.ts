@@ -11,7 +11,12 @@ import { APPLICATION_STATUSES, type ApplicationStatus } from "@/lib/statuses";
 const JOB_COLUMNS =
   "id, company, title, location, posted_date, source, apply_link, track, is_direct_ats, first_seen, closed_at, closed_reason";
 const USER_JOB_COLUMNS = "score, fit_notes, cover_note, status, user_note, scored_at, updated_at, closed_answer";
-const MAX_JOBS = 300;
+// The jobs page shows: every job the user has touched (scored, noted, status, closed answer),
+// plus the newest open jobs and the most recently closed ones. Jobs are never deleted, so a
+// single "newest N" query would eventually push a user's own (older) jobs off the page.
+const MAX_OPEN_JOBS = 300;
+const MAX_CLOSED_JOBS = 100;
+const MAX_MY_JOBS = 1000;
 
 export type MyJobData = {
   score: number | null;
@@ -125,26 +130,47 @@ export async function getJobsForUser(
 ): Promise<{ jobs: JobView[]; counts: JobCounts }> {
   const supabase = await createClient();
   const columns = filters.resume ? `${JOB_COLUMNS}, description` : JOB_COLUMNS;
-  let query = supabase
-    .from("jobs")
-    .select(`${columns}, user_jobs(${USER_JOB_COLUMNS})`)
-    .eq("user_jobs.user_id", userId) // RLS already enforces this; explicit for clarity
-    .order("first_seen", { ascending: false })
-    .limit(MAX_JOBS);
-
   const role = sanitize(filters.role);
-  if (role) query = query.ilike("title", `%${role}%`);
   const location = sanitize(filters.location);
-  if (location) query = query.ilike("location", `%${location}%`);
-  if (filters.track) query = query.eq("track", filters.track);
 
-  const { data, error } = await query;
-  if (error) throw new Error("Failed to load jobs");
+  // Jobs nobody in this list has touched yet: newest open ones, and recently closed ones.
+  const otherJobs = (closed: boolean) => {
+    let q = supabase
+      .from("jobs")
+      .select(`${columns}, user_jobs(${USER_JOB_COLUMNS})`)
+      .eq("user_jobs.user_id", userId); // RLS already enforces this; explicit for clarity
+    q = closed
+      ? q.not("closed_at", "is", null).order("closed_at", { ascending: false }).limit(MAX_CLOSED_JOBS)
+      : q.is("closed_at", null).order("first_seen", { ascending: false }).limit(MAX_OPEN_JOBS);
+    if (role) q = q.ilike("title", `%${role}%`);
+    if (location) q = q.ilike("location", `%${location}%`);
+    if (filters.track) q = q.eq("track", filters.track);
+    return q;
+  };
+  // Every job this user has a row for, however old.
+  let mineQuery = supabase
+    .from("user_jobs")
+    .select(`${USER_JOB_COLUMNS}, jobs!inner(${columns})`)
+    .eq("user_id", userId)
+    .order("updated_at", { ascending: false })
+    .limit(MAX_MY_JOBS);
+  if (role) mineQuery = mineQuery.ilike("jobs.title", `%${role}%`);
+  if (location) mineQuery = mineQuery.ilike("jobs.location", `%${location}%`);
+  if (filters.track) mineQuery = mineQuery.eq("jobs.track", filters.track);
 
-  const all = (data ?? []).map((row) => {
+  const [openRes, closedRes, mineRes] = await Promise.all([otherJobs(false), otherJobs(true), mineQuery]);
+  if (openRes.error || closedRes.error || mineRes.error) throw new Error("Failed to load jobs");
+
+  const byId = new Map<string, JobView>();
+  for (const row of [...(openRes.data ?? []), ...(closedRes.data ?? [])]) {
     const { user_jobs, ...job } = row as unknown as JobRow & { user_jobs: MyJobData[] | null };
-    return toView(job, user_jobs?.[0] ?? null);
-  });
+    byId.set(job.id, toView(job, user_jobs?.[0] ?? null));
+  }
+  for (const row of mineRes.data ?? []) {
+    const { jobs: job, ...mine } = row as unknown as MyJobData & { jobs: JobRow };
+    byId.set(job.id, toView(job, mine));
+  }
+  const all = [...byId.values()];
   const counts: JobCounts = {
     closedPending: all.filter(needsClosedAnswer).length,
     history: all.filter(isInHistory).length,
@@ -216,7 +242,7 @@ export type DashboardStats = {
 export async function getDashboardStats(userId: string): Promise<DashboardStats> {
   const supabase = await createClient();
   const [{ count, error: countError }, tracked] = await Promise.all([
-    supabase.from("jobs").select("id", { count: "exact", head: true }),
+    supabase.from("jobs").select("id", { count: "exact", head: true }).is("closed_at", null),
     getTrackedJobs(userId),
   ]);
   if (countError) throw new Error("Failed to load stats");

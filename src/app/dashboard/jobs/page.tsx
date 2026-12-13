@@ -30,7 +30,7 @@ function parseFilters(sp: SearchParams): JobFilters {
     location: first(sp.location),
     minScore: Number.isInteger(minScore) && minScore >= 1 && minScore <= 10 ? minScore : undefined,
     status: isApplicationStatus(status) ? status : undefined,
-    track: track && track in TRACK_LABELS ? track : undefined,
+    track: track && Object.hasOwn(TRACK_LABELS, track) ? track : undefined,
     resume: first(sp.resume),
     sort: first(sp.sort) === "recent" ? "recent" : "relevance",
   };

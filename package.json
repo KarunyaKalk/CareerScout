@@ -9,6 +9,7 @@
     "lint": "eslint",
     "test:mcp": "node scripts/test-mcp.mjs",
     "test:dashboard": "node scripts/test-dashboard.mjs",
+    "test:scale": "node scripts/test-scale.mjs",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test scripts/test-unit.mjs",
     "test:collect": "node --env-file=.env.local scripts/test-collect.mjs"
   },

@@ -67,7 +67,7 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - `src/lib/connectors.ts` — connector tokens: `csk_` + 32 random bytes, SHA-256 hash stored, create/list/revoke/resolve (service role, always user-scoped)
 - `src/lib/mcp/server.ts` — McpServer with the 7 tools, built per request and bound to the token's user id
 - `src/app/api/mcp/route.ts` — Streamable HTTP endpoint (stateless, JSON responses, POST only; Bearer auth; 401 + WWW-Authenticate)
-- `src/lib/jobs.ts` — web data layer (RLS client): `getJobsForUser` (filters + relevance/recency sort), `getTrackedJobs`, `getDashboardStats`
+- `src/lib/jobs.ts` — web data layer (RLS client): `getJobsForUser` (3 parallel queries: all of the user's own jobs + newest 300 open + 100 latest closed, so a user's older jobs never drop off; filters + relevance/recency sort), `getTrackedJobs`, `getDashboardStats`
 - `src/lib/statuses.ts` — status list/labels/styles shared by UI, actions and MCP
 - `src/lib/format.ts` — `sourceLabel`, `linkHost` (Apply button shows the destination host)
 - `src/app/dashboard/jobs/` — jobs list (title + "Apply now" open the job's apply_link in a new tab), tabs `view=jobs|closed|history`, URL-based filters (`role, location, track (job area: software/data/product/design/marketing), min_score, status, sort`), job card (description lazy-loaded via `loadJobDescription`; lists never carry descriptions), notes editor, status select, Server Actions `saveJobNotes` / `updateApplicationStatus` / `answerClosedJob` / `loadJobDescription`
@@ -82,9 +82,11 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - `scripts/test-dashboard.mjs` — functional test calling real Server Actions over HTTP (run against `next start` of the current build; action ids differ in dev)
 - `scripts/fixtures.mjs` — temporary `source = 'test_fixture'` jobs created/deleted by both live suites (tests never depend on collected jobs)
 - `scripts/test-mcp.mjs` — live end-to-end test (`npm run test:mcp -- <baseUrl>`); creates & deletes 2 temp users
+- `scripts/test-scale.mjs` — 1100 scored jobs + >300 newer jobs: MCP tools and jobs page keep working (`npm run test:scale -- <baseUrl>`)
 
 ## MCP rules
 
+- Never put a user-sized id list in a PostgREST filter (URL limit ~1000 UUIDs → "Request headers too large"); page with `.range()` (Supabase returns ≤1000 rows per request) or chunk ids. `server.ts` has `pickJobIds` / `scoredJobIds` / `jobsByIds` for this.
 - Tools never take `user_id`; identity comes only from the bearer token. Every query in `server.ts` must filter `.eq("user_id", userId)` (service role bypasses RLS, so this IS the boundary).
 - `submit_scores` overwrites score/notes but keeps status + user_note; omitted cover_note is preserved.
 - The 10 fictional demo jobs (`source = 'demo_seed'`) and `supabase/seed.sql` were removed on 2026-12-13 at the user's request (they were confused with real listings). The `is_demo` flag/UI remain but never trigger. Don't re-add demo data.
@@ -115,7 +117,7 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - [x] Project scaffold, dependencies, landing page
 - [x] Supabase schema + RLS + seed (not yet applied to a remote project)
 - [x] Email/password Auth, proxy session refresh, protected dashboard
-- [x] Job collection (~39 company boards + Himalayas + Jobicy + JSearch (LinkedIn/Shine/etc. via RapidAPI, 1 request per run) → ~95 India fresher/intern tech+product jobs; gig/annotation/graphic-design roles excluded) + dedupe + closed/stale marking (never deleted; ask-then-History) + GitHub Actions cron every 2h (50/50 MCP, 105/105 dashboard incl. signup, 8/8 collect, 27 unit tests)
+- [x] Job collection (~39 company boards + Himalayas + Jobicy + JSearch (LinkedIn/Shine/etc. via RapidAPI, 1 request per run) → ~95 India fresher/intern tech+product jobs; gig/annotation/graphic-design roles excluded) + dedupe + closed/stale marking (never deleted; ask-then-History) + GitHub Actions cron every 2h (50/50 MCP, 105/105 dashboard incl. signup, 8/8 collect, 11/11 scale, 27 unit tests)
 - [x] MCP server + 7 tools, connector credentials, profile form, Connect Claude page (50/50 live tests; verified with MCP SDK client and Claude Code)
 - [x] Jobs dashboard, editable notes, Kanban tracker, overview stats (52/52 functional tests + 50/50 MCP regression)
 - [x] Resume upload (≤3, PDF/.txt) → keyword-detected skills/job areas as a jobs filter + in MCP get_profile

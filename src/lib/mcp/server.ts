@@ -98,6 +98,54 @@ export function createMcpServer(userId: string) {
     }
   };
 
+  // Never put a user-sized list of ids into one request: PostgREST filters travel in the
+  // URL, and a few hundred UUIDs make it too long. These helpers page or chunk instead.
+  type IdPage = PromiseLike<{ data: { id: string }[] | null; error: { message: string } | null }>;
+  const PAGE = 1000;
+
+  /** Walks job ids page by page (newest first) and keeps the first `limit` that pass `keep`. */
+  async function pickJobIds(page: (from: number, to: number) => IdPage, keep: (id: string) => boolean, limit: number) {
+    const ids: string[] = [];
+    let total = 0;
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await page(from, from + PAGE - 1);
+      if (error) throw new Error(error.message);
+      for (const { id } of data ?? []) {
+        if (!keep(id)) continue;
+        total++;
+        if (ids.length < limit) ids.push(id);
+      }
+      if ((data ?? []).length < PAGE) break;
+    }
+    return { ids, total };
+  }
+
+  /** Ids of every job this user has scored (paged: Supabase returns at most 1000 rows per request). */
+  async function scoredJobIds(): Promise<Set<string>> {
+    const ids = new Set<string>();
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await db
+        .from("user_jobs")
+        .select("job_id")
+        .eq("user_id", userId)
+        .not("scored_at", "is", null)
+        .order("job_id")
+        .range(from, from + PAGE - 1);
+      if (error) throw new Error(error.message);
+      for (const r of data ?? []) ids.add(r.job_id as string);
+      if ((data ?? []).length < PAGE) return ids;
+    }
+  }
+
+  /** Full job rows for these ids (≤ 50), in the same order. */
+  async function jobsByIds(ids: string[]): Promise<JobRow[]> {
+    if (ids.length === 0) return [];
+    const { data, error } = await db.from("jobs").select(JOB_COLUMNS).in("id", ids);
+    if (error) throw new Error(error.message);
+    const byId = new Map((data as JobRow[]).map((j) => [j.id, j]));
+    return ids.map((id) => byId.get(id)).filter((j): j is JobRow => Boolean(j));
+  }
+
   async function existingJobIds(ids: string[]): Promise<Set<string>> {
     if (ids.length === 0) return new Set();
     const { data, error } = await db.from("jobs").select("id").in("id", ids);
@@ -198,27 +246,25 @@ export function createMcpServer(userId: string) {
     },
     ({ limit, track }) =>
       run("list_new_jobs", async () => {
-        const { data: scored, error: scoredError } = await db
-          .from("user_jobs")
-          .select("job_id")
-          .eq("user_id", userId)
-          .not("scored_at", "is", null);
-        if (scoredError) throw new Error(scoredError.message);
-        const scoredIds = (scored ?? []).map((r) => r.job_id as string);
+        const scoredIds = await scoredJobIds();
 
-        let query = db
-          .from("jobs")
-          .select(JOB_COLUMNS, { count: "exact" })
-          .is("closed_at", null)
-          .order("first_seen", { ascending: false })
-          .limit(limit);
-        if (scoredIds.length) query = query.not("id", "in", `(${scoredIds.join(",")})`);
-        if (track) query = query.eq("track", track);
-
-        const { data, count, error } = await query;
-        if (error) throw new Error(error.message);
-        const jobs = (data ?? []).map((j) => presentJob(j as JobRow));
-        return ok({ jobs, returned: jobs.length, total_unscored: count ?? jobs.length });
+        const { ids, total } = await pickJobIds(
+          (from, to) => {
+            let q = db
+              .from("jobs")
+              .select("id")
+              .is("closed_at", null)
+              .order("first_seen", { ascending: false })
+              .order("id")
+              .range(from, to);
+            if (track) q = q.eq("track", track);
+            return q;
+          },
+          (id) => !scoredIds.has(id),
+          limit,
+        );
+        const jobs = (await jobsByIds(ids)).map((j) => presentJob(j));
+        return ok({ jobs, returned: jobs.length, total_unscored: total });
       }),
   );
 
@@ -311,38 +357,53 @@ export function createMcpServer(userId: string) {
         const { data: userRows, error: ujError } = await ujQuery.limit(1000);
         if (ujError) throw new Error(ujError.message);
         const byJob = new Map((userRows ?? []).map((r) => [r.job_id as string, r]));
-        const scoredIds = (userRows ?? []).filter((r) => r.scored_at).map((r) => r.job_id as string);
 
         const restrictToUserRows = Boolean(args.status || args.min_score || args.scored === true);
 
-        // 2. Matching jobs.
-        let jobQuery = db
-          .from("jobs")
-          .select(JOB_COLUMNS)
-          .order("first_seen", { ascending: false })
-          .limit(args.limit);
+        // 2. Matching jobs (text/location/track filters).
+        const loc = args.location ? sanitizeSearch(args.location) : "";
+        const text = args.query ? sanitizeSearch(args.query) : "";
+        const idQuery = () => db.from("jobs").select("id, first_seen");
+        const withFilters = (q: ReturnType<typeof idQuery>) => {
+          if (args.track) q = q.eq("track", args.track);
+          if (loc) q = q.ilike("location", `%${loc}%`);
+          if (text) q = q.or(`title.ilike.%${text}%,company.ilike.%${text}%,description.ilike.%${text}%`);
+          return q;
+        };
+
+        let data: JobRow[];
         if (restrictToUserRows) {
           const ids = (userRows ?? [])
             .filter((r) => args.scored !== true || r.scored_at)
             .map((r) => r.job_id as string);
           if (!ids.length) return ok({ jobs: [], returned: 0 });
-          jobQuery = jobQuery.in("id", ids);
+          // Up to 1000 ids: query them in chunks, then take the newest matches.
+          const parts = await Promise.all(
+            Array.from({ length: Math.ceil(ids.length / 100) }, (_, i) =>
+              withFilters(idQuery()).in("id", ids.slice(i * 100, i * 100 + 100)),
+            ),
+          );
+          const found: { id: string; first_seen: string }[] = [];
+          for (const part of parts) {
+            if (part.error) throw new Error(part.error.message);
+            found.push(...((part.data ?? []) as { id: string; first_seen: string }[]));
+          }
+          found.sort((a, b) => b.first_seen.localeCompare(a.first_seen));
+          data = await jobsByIds(found.slice(0, args.limit).map((r) => r.id));
+        } else if (args.scored === false) {
+          const scoredSet = await scoredJobIds();
+          const { ids } = await pickJobIds(
+            (from, to) =>
+              withFilters(idQuery()).order("first_seen", { ascending: false }).order("id").range(from, to),
+            (id) => !scoredSet.has(id),
+            args.limit,
+          );
+          data = await jobsByIds(ids);
+        } else {
+          const res = await withFilters(idQuery()).order("first_seen", { ascending: false }).limit(args.limit);
+          if (res.error) throw new Error(res.error.message);
+          data = await jobsByIds((res.data ?? []).map((r) => r.id as string));
         }
-        if (args.scored === false && scoredIds.length) {
-          jobQuery = jobQuery.not("id", "in", `(${scoredIds.join(",")})`);
-        }
-        if (args.track) jobQuery = jobQuery.eq("track", args.track);
-        if (args.location) {
-          const loc = sanitizeSearch(args.location);
-          if (loc) jobQuery = jobQuery.ilike("location", `%${loc}%`);
-        }
-        if (args.query) {
-          const q = sanitizeSearch(args.query);
-          if (q) jobQuery = jobQuery.or(`title.ilike.%${q}%,company.ilike.%${q}%,description.ilike.%${q}%`);
-        }
-
-        const { data, error } = await jobQuery;
-        if (error) throw new Error(error.message);
 
         const jobs = (data ?? []).map((j) => {
           const mine = byJob.get((j as JobRow).id);
