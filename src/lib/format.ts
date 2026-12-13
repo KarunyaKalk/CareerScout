@@ -9,3 +9,30 @@ export function formatDate(value: string | null | undefined): string {
     timeZone: dateOnly ? "UTC" : "Asia/Kolkata",
   });
 }
+
+const SOURCE_NAMES: Record<string, string> = {
+  greenhouse: "Greenhouse",
+  lever: "Lever",
+  ashby: "Ashby",
+  smartrecruiters: "SmartRecruiters",
+  himalayas: "Himalayas",
+  adzuna: "Adzuna",
+};
+
+// "greenhouse:stripe" -> "Company careers (Greenhouse)", "himalayas:india" -> "Himalayas".
+export function sourceLabel(source: string): string {
+  if (source === "demo_seed") return "Demo data";
+  const [kind] = source.split(":");
+  const name = SOURCE_NAMES[kind];
+  if (!name) return source;
+  return kind === "himalayas" || kind === "adzuna" ? name : `Company careers (${name})`;
+}
+
+// Host of the application page, e.g. "jobs.lever.co".
+export function linkHost(url: string): string {
+  try {
+    return new URL(url).host.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}

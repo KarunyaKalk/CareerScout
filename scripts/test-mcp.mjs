@@ -177,10 +177,13 @@ try {
     const l = await call(tA, "list_new_jobs", { limit: 50 });
     const jobs = l.data?.jobs ?? [];
     unscoredBefore = l.data?.total_unscored ?? 0;
-    check("list_new_jobs returns demo jobs", jobs.length >= 10, `got ${jobs.length}`);
-    const demo = jobs.filter((j) => j.is_demo);
-    check("demo jobs flagged is_demo=true", demo.length >= 10 && demo.every((j) => j.source === "demo_seed"));
-    jobIds = demo.slice(0, 3).map((j) => j.id);
+    check("list_new_jobs returns jobs", jobs.length >= 10, `got ${jobs.length}`);
+    // Collected (real) jobs may push demo jobs past the first page, so check the
+    // flag on what was returned and pick demo jobs to score from the DB directly.
+    check("is_demo=true exactly for demo_seed jobs", jobs.every((j) => j.is_demo === (j.source === "demo_seed")));
+    const { data: demoRows } = await admin.from("jobs").select("id").eq("source", "demo_seed").order("id").limit(3);
+    jobIds = (demoRows ?? []).map((j) => j.id);
+    check("3 demo jobs available to score", jobIds.length === 3);
 
     const sub = await call(tA, "submit_scores", {
       scores: [

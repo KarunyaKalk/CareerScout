@@ -7,7 +7,7 @@ import { createMcpServer } from "@/lib/mcp/server";
 // Each request resolves the token to a user and builds a fresh server bound to
 // that user, so it works on serverless hosts (Vercel) with no session state.
 
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 function jsonRpcError(status: number, code: number, message: string, headers: HeadersInit = {}) {
   return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id: null }), {

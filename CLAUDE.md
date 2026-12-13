@@ -67,9 +67,13 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - `src/app/api/mcp/route.ts` — Streamable HTTP endpoint (stateless, JSON responses, POST only; Bearer auth; 401 + WWW-Authenticate)
 - `src/lib/jobs.ts` — web data layer (RLS client): `getJobsForUser` (filters + relevance/recency sort), `getTrackedJobs`, `getDashboardStats`
 - `src/lib/statuses.ts` — status list/labels/styles shared by UI, actions and MCP
-- `src/app/dashboard/jobs/` — jobs list, URL-based filters (`role, location, min_score, status, sort`), job card, notes editor, status select, Server Actions `saveJobNotes` / `updateApplicationStatus`
+- `src/lib/format.ts` — `sourceLabel`, `linkHost` (Apply button shows the destination host)
+- `src/app/dashboard/jobs/` — jobs list (title + "Apply now" open the job's apply_link in a new tab), URL-based filters (`role, location, min_score, status, sort`), job card, notes editor, status select, Server Actions `saveJobNotes` / `updateApplicationStatus`
 - `src/app/dashboard/tracker/` — Kanban board (drag-and-drop + per-card status menu, optimistic with rollback)
 - `src/app/dashboard/error.tsx` — error boundary for dashboard pages (`retry` prop)
+- `src/lib/collect/` — job collection: `sources.ts` (Greenhouse/Lever/Ashby/SmartRecruiters company boards + free aggregators Himalayas (no key) and Adzuna (only if `ADZUNA_APP_ID/KEY` set); edit to add companies), `index.ts` (fetch → India + tech/product tracks only + fresher filter: intern/graduate titles, or non-senior title with ≤1 yr experience in description / ATS entry level; 180-day max age → url_fp/ct_fp dedupe → insert → `scrape_runs` log)
+- `src/app/api/refresh/route.ts` — `POST` with `Authorization: Bearer $CRON_SECRET` runs a collection
+- `.github/workflows/collect-jobs.yml` — cron every 6h (+ manual run); needs repo secrets `APP_URL`, `CRON_SECRET`
 - `scripts/test-dashboard.mjs` — functional test calling real Server Actions over HTTP (run against `next start` of the current build; action ids differ in dev)
 - `scripts/test-mcp.mjs` — live end-to-end test (`npm run test:mcp -- <baseUrl>`); creates & deletes 2 temp users
 
@@ -78,12 +82,12 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - Tools never take `user_id`; identity comes only from the bearer token. Every query in `server.ts` must filter `.eq("user_id", userId)` (service role bypasses RLS, so this IS the boundary).
 - `submit_scores` overwrites score/notes but keeps status + user_note; omitted cover_note is preserved.
 - Jobs from `source = 'demo_seed'` are returned with `is_demo: true`; Claude is instructed never to present them as real.
-- `refresh_jobs` currently reports collection status only (collection pipeline not built yet).
+- `refresh_jobs` runs a collection if the last run started >30 min ago, otherwise only reports status.
 - Auth = static bearer token: works in Claude Code (`--header`). Claude.ai / Desktop custom connectors need OAuth → not supported yet.
 
 ## Data & security rules
 
-- `jobs` is global: authenticated users read; only service role writes. Dedupe via unique `url_fp` (normalized URL hash) and `ct_fp` (company|title|location hash).
+- `jobs` is global: authenticated users read; only service role writes. Dedupe via unique `url_fp` (URL hash, tracking params stripped, job-id params kept) and `ct_fp` (hash of `dedupeKey` = normalized company | normalized title, location/source-independent). Every collection run also calls `removeDuplicateJobs` (keeps tracked > direct ATS > oldest; never deletes a job in any user's `user_jobs`).
 - `user_jobs` (PK `user_id, job_id`) holds score (1–10), fit_notes, cover_note, status, user_note — owner-only RLS, all editable.
 - Statuses: `new, shortlisted, applied, interview, offer, rejected, archived` (text + CHECK).
 - `scrape_runs`, `connector_credentials`: RLS on, no policies, no client grants → service role only.
@@ -105,7 +109,7 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - [x] Project scaffold, dependencies, landing page
 - [x] Supabase schema + RLS + seed (not yet applied to a remote project)
 - [x] Email/password Auth, proxy session refresh, protected dashboard
-- [ ] Job collection + dedupe + GitHub Actions cron
+- [x] Job collection (23 company boards + Himalayas → ~88 India fresher/intern tech+product jobs; gig/annotation/graphic-design roles excluded). Paid RapidAPI LinkedIn/Indeed APIs deliberately not used. + dedupe + GitHub Actions cron (51/51 MCP, 52/52 dashboard tests)
 - [x] MCP server + 7 tools, connector credentials, profile form, Connect Claude page (50/50 live tests; verified with MCP SDK client and Claude Code)
 - [x] Jobs dashboard, editable notes, Kanban tracker, overview stats (52/52 functional tests + 50/50 MCP regression)
 - [ ] Deploy to Vercel

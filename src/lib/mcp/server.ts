@@ -4,6 +4,10 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { APPLICATION_STATUSES } from "@/lib/statuses";
+import { collectJobs } from "@/lib/collect";
+
+// Collection is shared across users, so refresh_jobs runs it at most this often.
+const REFRESH_MIN_INTERVAL_MS = 30 * 60 * 1000;
 
 // CareerScout MCP server. A fresh instance is created per HTTP request (stateless),
 // bound to the user id resolved from the connector token. Tools NEVER accept a
@@ -387,34 +391,41 @@ export function createMcpServer(userId: string) {
     {
       title: "Refresh jobs",
       description:
-        "Check job collection status: when jobs were last collected, how many jobs are stored and how many are still unscored for this user. Collection itself runs on a server schedule; use list_new_jobs afterwards to fetch unscored jobs.",
-      annotations: { readOnlyHint: true },
+        "Collect the latest jobs from company career pages (public ATS boards) into CareerScout, then report how many jobs are stored and how many are still unscored for this user. Collection is shared and runs at most once every 30 minutes; if it ran recently this only reports status. Use list_new_jobs afterwards to fetch unscored jobs.",
+      annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: true },
     },
     () =>
       run("refresh_jobs", async () => {
-        const [{ data: lastRun, error: runError }, { count: totalJobs, error: jobsError }, { count: scoredCount, error: scoredError }] =
-          await Promise.all([
-            db
-              .from("scrape_runs")
-              .select("started_at, finished_at, jobs_found, jobs_new")
-              .order("started_at", { ascending: false })
-              .limit(1)
-              .maybeSingle(),
-            db.from("jobs").select("id", { count: "exact", head: true }),
-            db
-              .from("user_jobs")
-              .select("job_id", { count: "exact", head: true })
-              .eq("user_id", userId)
-              .not("scored_at", "is", null),
-          ]);
-        if (runError || jobsError || scoredError) throw new Error("status query failed");
+        const { data: lastRun, error: runError } = await db
+          .from("scrape_runs")
+          .select("started_at, finished_at, jobs_found, jobs_new")
+          .order("started_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (runError) throw new Error("status query failed");
+
+        let collection: Json;
+        const lastStarted = lastRun ? new Date(lastRun.started_at as string).getTime() : 0;
+        if (Date.now() - lastStarted >= REFRESH_MIN_INTERVAL_MS) {
+          const result = await collectJobs();
+          collection = { ran_now: true, jobs_found: result.jobs_found, jobs_new: result.jobs_new };
+        } else {
+          collection = { ran_now: false, reason: "Collected less than 30 minutes ago.", last_run: lastRun };
+        }
+
+        const [{ count: totalJobs, error: jobsError }, { count: scoredCount, error: scoredError }] = await Promise.all([
+          db.from("jobs").select("id", { count: "exact", head: true }),
+          db
+            .from("user_jobs")
+            .select("job_id", { count: "exact", head: true })
+            .eq("user_id", userId)
+            .not("scored_at", "is", null),
+        ]);
+        if (jobsError || scoredError) throw new Error("status query failed");
         return ok({
-          last_collection_run: lastRun ?? null,
+          collection,
           total_jobs: totalJobs ?? 0,
           unscored_for_you: Math.max(0, (totalJobs ?? 0) - (scoredCount ?? 0)),
-          collection: lastRun
-            ? "Jobs are collected on a server schedule."
-            : "Automated collection has not run yet; only demo jobs are available.",
         });
       }),
   );

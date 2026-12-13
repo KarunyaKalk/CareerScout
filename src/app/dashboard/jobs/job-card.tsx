@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Building2, CalendarDays, ChevronDown, ExternalLink, Globe, MapPin } from "lucide-react";
 import { DemoBadge, ScoreBadge } from "@/components/job-badges";
-import { formatDate } from "@/lib/format";
+import { formatDate, linkHost, sourceLabel } from "@/lib/format";
 import type { JobView } from "@/lib/jobs";
 import { NotesEditor } from "./notes-editor";
 import { StatusSelect } from "./status-select";
@@ -19,7 +19,17 @@ export function JobCard({ job }: { job: JobView }) {
         <ScoreBadge score={mine?.score} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="font-semibold text-slate-900">{job.title}</h3>
+            <h3 className="font-semibold text-slate-900">
+              <a
+                href={job.apply_link}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-indigo-600 hover:underline"
+                title={job.is_demo ? "Fictional demo link" : `Open the application page on ${linkHost(job.apply_link)}`}
+              >
+                {job.title}
+              </a>
+            </h3>
             {job.is_demo && <DemoBadge />}
           </div>
           <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-600">
@@ -33,7 +43,7 @@ export function JobCard({ job }: { job: JobView }) {
               <CalendarDays className="h-3.5 w-3.5" aria-hidden /> {formatDate(job.posted_date)}
             </span>
             <span className="inline-flex items-center gap-1">
-              <Globe className="h-3.5 w-3.5" aria-hidden /> {job.source === "demo_seed" ? "Demo data" : job.source}
+              <Globe className="h-3.5 w-3.5" aria-hidden /> {sourceLabel(job.source)}
             </span>
           </p>
 
@@ -45,15 +55,27 @@ export function JobCard({ job }: { job: JobView }) {
           )}
 
           <div className="mt-4 flex flex-wrap items-center gap-3">
+            {job.is_demo ? (
+              <a
+                href={job.apply_link}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Demo link (fictional) <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+              </a>
+            ) : (
+              <a
+                href={job.apply_link}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500"
+              >
+                Apply now <ExternalLink className="h-4 w-4" aria-hidden />
+                <span className="hidden font-normal text-indigo-100 sm:inline">· {linkHost(job.apply_link)}</span>
+              </a>
+            )}
             <StatusSelect jobId={job.id} status={mine?.status ?? "new"} />
-            <a
-              href={job.apply_link}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              {job.is_demo ? "Demo link" : "Apply"} <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-            </a>
             <button
               type="button"
               aria-expanded={open}

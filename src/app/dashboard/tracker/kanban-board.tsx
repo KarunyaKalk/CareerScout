@@ -154,10 +154,10 @@ function TrackerCard({
             href={job.apply_link}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label={job.is_demo ? "Open demo link" : "Open application link"}
-            className="text-slate-400 hover:text-slate-700"
+            aria-label={job.is_demo ? "Open demo link" : "Open application page"}
+            className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2 py-0.5 text-xs font-semibold text-white hover:bg-indigo-500"
           >
-            <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+            {job.is_demo ? "Demo" : "Apply"} <ExternalLink className="h-3 w-3" aria-hidden />
           </a>
         </div>
       </div>
