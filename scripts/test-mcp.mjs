@@ -11,6 +11,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
+import { createFixtureJobs, deleteFixtureJobs, FIXTURE_COMPANY } from "./fixtures.mjs";
 
 // ------------------------------------------------------------------ env
 function loadEnv(path) {
@@ -97,6 +98,8 @@ try {
   const A = await createTestUser("a");
   const B = await createTestUser("b");
   users.push(A, B);
+  // Our own temporary jobs, so the suite doesn't depend on collected listings.
+  const fixtures = await createFixtureJobs(admin, 3);
   const tokA = await issueToken(A.id);
   const tokB = await issueToken(B.id);
   const tokRevoked = await issueToken(A.id);
@@ -177,13 +180,9 @@ try {
     const l = await call(tA, "list_new_jobs", { limit: 50 });
     const jobs = l.data?.jobs ?? [];
     unscoredBefore = l.data?.total_unscored ?? 0;
-    check("list_new_jobs returns jobs", jobs.length >= 10, `got ${jobs.length}`);
-    // Collected (real) jobs may push demo jobs past the first page, so check the
-    // flag on what was returned and pick demo jobs to score from the DB directly.
+    check("list_new_jobs returns jobs", jobs.length >= 3, `got ${jobs.length}`);
     check("is_demo=true exactly for demo_seed jobs", jobs.every((j) => j.is_demo === (j.source === "demo_seed")));
-    const { data: demoRows } = await admin.from("jobs").select("id").eq("source", "demo_seed").order("id").limit(3);
-    jobIds = (demoRows ?? []).map((j) => j.id);
-    check("3 demo jobs available to score", jobIds.length === 3);
+    jobIds = fixtures.map((j) => j.id);
 
     const sub = await call(tA, "submit_scores", {
       scores: [
@@ -215,7 +214,7 @@ try {
     const scored = await call(tA, "search_jobs", { scored: true });
     check("search scored=true -> 3 jobs with my scores", scored.data?.returned === 3 && scored.data.jobs.every((j) => j.my?.score));
     const text = await call(tA, "search_jobs", { query: "Paytrail" });
-    check("text search finds demo company", text.data?.jobs?.some((j) => j.company.includes("Paytrail")));
+    check("text search finds company", text.data?.jobs?.some((j) => j.company === FIXTURE_COMPANY));
     const inj = await call(tA, "search_jobs", { query: "a),user_id.eq.(x" });
     check("filter-syntax characters handled safely", inj.isError === false);
 
@@ -296,6 +295,8 @@ try {
   failed++;
   console.error("\nUnexpected error:", err instanceof Error ? err.message : err);
 } finally {
+  const removed = await deleteFixtureJobs(admin);
+  console.log(`\nCleanup: removed ${removed} test jobs`);
   for (const u of users) {
     const { error } = await admin.auth.admin.deleteUser(u.id);
     if (error) console.error(`Cleanup failed for a test user: ${error.message}`);

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { FlaskConical, SearchX, Sparkles } from "lucide-react";
 import { requireUser } from "@/lib/auth";
-import { getJobsForUser, type JobFilters } from "@/lib/jobs";
+import { getJobsForUser, getResumeOptions, type JobFilters, type ResumeOption } from "@/lib/jobs";
 import { APPLICATION_STATUSES, STATUS_LABELS, isApplicationStatus } from "@/lib/statuses";
 import { JobCard } from "./job-card";
 
@@ -24,6 +24,7 @@ function parseFilters(sp: SearchParams): JobFilters {
     location: first(sp.location),
     minScore: Number.isInteger(minScore) && minScore >= 1 && minScore <= 10 ? minScore : undefined,
     status: isApplicationStatus(status) ? status : undefined,
+    resume: first(sp.resume),
     sort: first(sp.sort) === "recent" ? "recent" : "relevance",
   };
 }
@@ -52,14 +53,19 @@ export default function JobsPage({ searchParams }: PageProps<"/dashboard/jobs">)
 async function JobsResults({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const filters = parseFilters(await searchParams);
   const user = await requireUser();
-  const jobs = await getJobsForUser(user.id, filters);
-  const filtered = Boolean(filters.role || filters.location || filters.minScore || filters.status);
+  const resumes = await getResumeOptions(user.id);
+  // Ignore a resume selection that no longer exists (e.g. it was deleted).
+  if (filters.resume && !(filters.resume === "all" ? resumes.length : resumes.some((r) => r.id === filters.resume))) {
+    filters.resume = undefined;
+  }
+  const jobs = await getJobsForUser(user.id, filters, resumes);
+  const filtered = Boolean(filters.role || filters.location || filters.minScore || filters.status || filters.resume);
   const unscored = jobs.filter((j) => j.mine?.score == null).length;
   const demoCount = jobs.filter((j) => j.is_demo).length;
 
   return (
     <>
-      <Filters filters={filters} />
+      <Filters filters={filters} resumes={resumes} />
 
       {demoCount > 0 && (
         <p className="mt-6 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -92,7 +98,11 @@ async function JobsResults({ searchParams }: { searchParams: Promise<SearchParam
           <SearchX className="mx-auto h-8 w-8 text-slate-400" aria-hidden />
           <h2 className="mt-3 font-semibold">{filtered ? "No jobs match these filters" : "No jobs yet"}</h2>
           <p className="mt-1 text-sm text-slate-600">
-            {filtered ? "Try a broader role or location, or a lower minimum score." : "New jobs appear here once they are collected."}
+            {filtered
+              ? filters.resume
+                ? "Try another resume, or edit its skills and job areas on your Profile page."
+                : "Try a broader role or location, or a lower minimum score."
+              : "New jobs appear here once they are collected."}
           </p>
           {filtered && (
             <Link href="/dashboard/jobs" className="mt-4 inline-block text-sm font-semibold text-indigo-600 hover:text-indigo-500">
@@ -114,7 +124,7 @@ async function JobsResults({ searchParams }: { searchParams: Promise<SearchParam
 const fieldClass =
   "mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none";
 
-function Filters({ filters }: { filters: JobFilters }) {
+function Filters({ filters, resumes }: { filters: JobFilters; resumes: ResumeOption[] }) {
   return (
     <Form
       action="/dashboard/jobs"
@@ -122,10 +132,27 @@ function Filters({ filters }: { filters: JobFilters }) {
       className="mt-6 grid gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-6"
     >
       <div className="lg:col-span-2">
+        <label htmlFor="resume" className="text-xs font-medium text-slate-600">Match my resume</label>
+        {resumes.length > 0 ? (
+          <select id="resume" name="resume" defaultValue={filters.resume ?? ""} className={fieldClass}>
+            <option value="">Don&apos;t filter by resume</option>
+            <option value="all">Any of my resumes</option>
+            {resumes.map((r) => (
+              <option key={r.id} value={r.id}>{r.file_name}</option>
+            ))}
+          </select>
+        ) : (
+          <p className="mt-1 py-2 text-sm text-slate-500">
+            <Link href="/dashboard/profile" className="font-semibold text-indigo-600 hover:text-indigo-500">Upload a resume</Link>{" "}
+            to filter by your skills.
+          </p>
+        )}
+      </div>
+      <div className="lg:col-span-2">
         <label htmlFor="role" className="text-xs font-medium text-slate-600">Role</label>
         <input id="role" name="role" defaultValue={filters.role} placeholder="e.g. Engineer, Analyst" className={fieldClass} />
       </div>
-      <div>
+      <div className="lg:col-span-2">
         <label htmlFor="location" className="text-xs font-medium text-slate-600">Location</label>
         <input id="location" name="location" defaultValue={filters.location} placeholder="e.g. Bengaluru" className={fieldClass} />
       </div>

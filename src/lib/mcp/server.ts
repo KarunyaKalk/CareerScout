@@ -24,7 +24,7 @@ const DESCRIPTION_LIMIT = 4000;
 
 const INSTRUCTIONS = `CareerScout stores job listings for early-career job seekers in India. You (Claude) do all evaluation and writing; CareerScout only stores data.
 Typical workflow:
-1. get_profile to read the user's target roles, locations, skills and resume summary (ask the user and call save_profile if it is empty).
+1. get_profile to read the user's target roles, locations, skills, resume summary and uploaded resumes (ask the user and call save_profile if it is empty). When the user has several resumes, score each job against the best-fitting one and name it in fit_notes.
 2. list_new_jobs to fetch jobs the user has not scored yet.
 3. Score each job 1-10 for fit against the profile, write concise fit_notes (why / gaps) and optionally a short cover_note, then call submit_scores.
 4. Use search_jobs and update_application to review shortlisted jobs and track applications.
@@ -109,7 +109,7 @@ export function createMcpServer(userId: string) {
     {
       title: "Get profile",
       description:
-        "Get the signed-in user's job-search profile: target roles, preferred locations, graduation year, skills and resume summary. Call this first so you can evaluate jobs against it.",
+        "Get the signed-in user's job-search profile: target roles, preferred locations, graduation year, skills, resume summary and up to 3 uploaded resumes (full text plus detected skills and job areas). Call this first so you can evaluate jobs against it.",
       annotations: { readOnlyHint: true },
     },
     () =>
@@ -120,6 +120,12 @@ export function createMcpServer(userId: string) {
           .eq("user_id", userId)
           .maybeSingle();
         if (error) throw new Error(error.message);
+        const { data: resumes, error: resumeError } = await db
+          .from("resumes")
+          .select("id, file_name, skills, tracks, content, created_at")
+          .eq("user_id", userId)
+          .order("created_at", { ascending: true });
+        if (resumeError) throw new Error(resumeError.message);
         const profile = data ?? {
           target_roles: [],
           locations: [],
@@ -132,9 +138,14 @@ export function createMcpServer(userId: string) {
           !profile.target_roles?.length && "target_roles",
           !profile.locations?.length && "locations",
           !profile.skills?.length && "skills",
-          !profile.resume_summary && "resume_summary",
+          !profile.resume_summary && !resumes?.length && "resume_summary",
         ].filter(Boolean);
-        return ok({ profile, missing_fields: missing, is_complete: missing.length === 0 });
+        return ok({
+          profile,
+          resumes: (resumes ?? []).map(({ content, ...r }) => ({ ...r, text: content })),
+          missing_fields: missing,
+          is_complete: missing.length === 0,
+        });
       }),
   );
 

@@ -1,5 +1,6 @@
 import "server-only";
 import { createClient } from "@/lib/supabase/server";
+import { matchJob, type ResumeMatcher } from "@/lib/resume/extract";
 import { APPLICATION_STATUSES, type ApplicationStatus } from "@/lib/statuses";
 
 // Web-app data access for jobs. Uses the user's own Supabase session, so RLS
@@ -34,6 +35,8 @@ export type JobView = {
   first_seen: string;
   is_demo: boolean;
   mine: MyJobData | null;
+  /** Resume skills the job mentions; set only when a resume filter is active. */
+  resume_match?: string[];
 };
 
 export type JobSort = "relevance" | "recent";
@@ -42,8 +45,32 @@ export type JobFilters = {
   location?: string;
   minScore?: number;
   status?: ApplicationStatus;
+  /** "all" (every uploaded resume) or a resume id. */
+  resume?: string;
   sort: JobSort;
 };
+
+export type ResumeOption = { id: string; file_name: string; skills: string[]; tracks: string[] };
+
+export async function getResumeOptions(userId: string): Promise<ResumeOption[]> {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("resumes")
+    .select("id, file_name, skills, tracks")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: true });
+  if (error) throw new Error("Failed to load resumes");
+  return data ?? [];
+}
+
+/** Combined skills + tracks of the selected resume(s); null if the selection matches none. */
+export function resumeMatcher(resumes: ResumeOption[], selection: string): ResumeMatcher | null {
+  const chosen = selection === "all" ? resumes : resumes.filter((r) => r.id === selection);
+  if (chosen.length === 0) return null;
+  const skills = new Map<string, string>();
+  for (const r of chosen) for (const sk of r.skills) skills.set(sk.toLowerCase(), sk);
+  return { skills: [...skills.values()], tracks: [...new Set(chosen.flatMap((r) => r.tracks))] };
+}
 
 type JobRow = Omit<JobView, "is_demo" | "mine">;
 
@@ -71,7 +98,11 @@ export function sortJobs(jobs: JobView[], sort: JobSort): JobView[] {
   });
 }
 
-export async function getJobsForUser(userId: string, filters: JobFilters): Promise<JobView[]> {
+export async function getJobsForUser(
+  userId: string,
+  filters: JobFilters,
+  resumes: ResumeOption[] = [],
+): Promise<JobView[]> {
   const supabase = await createClient();
   let query = supabase
     .from("jobs")
@@ -93,13 +124,25 @@ export async function getJobsForUser(userId: string, filters: JobFilters): Promi
     return toView(job, user_jobs?.[0] ?? null);
   });
 
-  return sortJobs(
-    jobs.filter((job) => {
-      if (filters.minScore && (job.mine?.score ?? 0) < filters.minScore) return false;
-      if (filters.status && (job.mine?.status ?? "new") !== filters.status) return false;
-      return true;
-    }),
-    filters.sort,
+  const matcher = filters.resume ? resumeMatcher(resumes, filters.resume) : null;
+  const filtered = jobs.filter((job) => {
+    if (filters.minScore && (job.mine?.score ?? 0) < filters.minScore) return false;
+    if (filters.status && (job.mine?.status ?? "new") !== filters.status) return false;
+    if (matcher) {
+      const matched = matchJob(job, matcher);
+      if (!matched) return false;
+      job.resume_match = matched;
+    }
+    return true;
+  });
+
+  const sorted = sortJobs(filtered, filters.sort);
+  if (!matcher || filters.sort !== "relevance") return sorted;
+  // With a resume filter: score first (stable sort keeps it), then most matched skills.
+  return sorted.sort(
+    (a, b) =>
+      (b.mine?.score ?? 0) - (a.mine?.score ?? 0) ||
+      (b.resume_match?.length ?? 0) - (a.resume_match?.length ?? 0),
   );
 }
 

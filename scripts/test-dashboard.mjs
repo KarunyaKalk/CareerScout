@@ -12,6 +12,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createClient } from "@supabase/supabase-js";
+import { createFixtureJobs, deleteFixtureJobs } from "./fixtures.mjs";
 
 const require = createRequire(import.meta.url);
 const { encodeReply } = require("next/dist/compiled/react-server-dom-turbopack/client.node");
@@ -112,16 +113,18 @@ try {
   const B = await createUser("b");
   users.push(A, B);
 
+  // Our own temporary jobs, so the suite doesn't depend on collected listings.
+  const fixtures = await createFixtureJobs(admin, 6);
   const { data: allJobs } = await admin.from("jobs").select("id, title, location, posted_date, first_seen, source");
-  const demo = allJobs.filter((j) => j.source === "demo_seed").sort((a, b) => a.title.localeCompare(b.title));
-  const [j1, j2, j3] = demo;
+  const [j1, j2, j3] = fixtures;
 
   console.log("Pages (empty state, new user)");
   {
     const jobs = await page("/dashboard/jobs", A.cookie);
     check("jobs page renders all jobs", jobs.status === 200 && jobIdsIn(jobs.html).length === allJobs.length, `${jobs.status} ${jobIdsIn(jobs.html).length}`);
-    check("demo jobs labelled 'Fictional demo'", (jobs.html.match(/Fictional demo/g) ?? []).length >= demo.length);
-    check("demo data banner shown", jobs.html.includes("fictional demo data"));
+    check("test jobs listed", fixtures.every((f) => jobIdsIn(jobs.html).includes(f.id)));
+    const hasDemo = allJobs.some((j) => j.source === "demo_seed");
+    check("demo banner only when demo jobs exist", jobs.html.includes("fictional demo data") === hasDemo);
     check("unscored prompt shown", jobs.html.includes("been scored yet"));
     const tracker = await page("/dashboard/tracker", A.cookie);
     check("tracker empty state", tracker.status === 200 && tracker.html.includes("Nothing to track yet"));
@@ -162,7 +165,7 @@ try {
     const ids = jobIdsIn(rel.html);
     check("relevance sort: 9, 6, 3 first", ids[0] === j1.id && ids[1] === j2.id && ids[2] === j3.id, ids.slice(0, 3).join(","));
     check("Claude fit notes displayed", rel.html.includes("Claude fit note one."));
-    check("posted date + source + apply link shown", rel.html.includes("Demo data") && rel.html.includes(j1.id) && rel.html.includes("example.com/demo"));
+    check("apply link + Apply now button shown", rel.html.includes(j1.apply_link) && rel.html.includes("Apply now"));
 
     const min6 = jobIdsIn((await page("/dashboard/jobs?min_score=6", A.cookie)).html);
     check("filter min_score=6 -> 2 jobs", min6.length === 2 && min6.includes(j1.id) && min6.includes(j2.id));
@@ -215,12 +218,12 @@ try {
     const r = await action("updateApplicationStatus", "/dashboard/tracker", [j1.id, "applied"], A.cookie);
     check("updateApplicationStatus returns ok", r.text.includes('"ok":true'));
     check("status persisted", (await myRow(A.id, j1.id)).status === "applied");
-    const r2 = await action("updateApplicationStatus", "/dashboard/jobs", [demo[5].id, "shortlisted"], A.cookie);
-    check("shortlisting an unscored job creates a row", r2.text.includes('"ok":true') && (await myRow(A.id, demo[5].id))?.status === "shortlisted");
+    const r2 = await action("updateApplicationStatus", "/dashboard/jobs", [fixtures[5].id, "shortlisted"], A.cookie);
+    check("shortlisting an unscored job creates a row", r2.text.includes('"ok":true') && (await myRow(A.id, fixtures[5].id))?.status === "shortlisted");
 
     const tracker = await page("/dashboard/tracker", A.cookie);
     const trackerIds = jobIdsIn(tracker.html);
-    check("tracker shows all 4 tracked jobs", trackerIds.length === 4 && [j1, j2, j3, demo[5]].every((j) => trackerIds.includes(j.id)), trackerIds.length);
+    check("tracker shows all 4 tracked jobs", trackerIds.length === 4 && [j1, j2, j3, fixtures[5]].every((j) => trackerIds.includes(j.id)), trackerIds.length);
     const statusFiltered = jobIdsIn((await page("/dashboard/jobs?status=applied", A.cookie)).html);
     check("jobs filter status=applied -> 1", statusFiltered.length === 1 && statusFiltered[0] === j1.id);
     const viaMcp = await mcp(token, "search_jobs", { status: "applied" });
@@ -276,6 +279,64 @@ try {
     check("invalid grad_year shows error, not saved", r2.text.includes('"status":"error"') && p2.grad_year === 2025);
   }
 
+  console.log("\nResumes (upload, limit, edit, filter, MCP, isolation)");
+  {
+    const file = (name, content, type) => new File([content], name, { type });
+    const upload = (f, cookie = A.cookie) => {
+      const fd = new FormData();
+      fd.set("resume", f);
+      return action("uploadResume", "/dashboard/profile", [{}, fd], cookie);
+    };
+    const mine = async (userId) =>
+      (await admin.from("resumes").select("id, file_name, skills, tracks, content").eq("user_id", userId).order("created_at")).data ?? [];
+
+    const pdf = await upload(file("karan-resume.pdf", readFileSync("scripts/fixtures/resume.pdf"), "application/pdf"));
+    check("PDF upload succeeds", pdf.text.includes('"status":"success"'), pdf.text.slice(-300));
+    const txt = await upload(file("pm-resume.txt", "Aspiring Associate Product Manager. Wrote PRDs, ran user interviews and A/B testing with Mixpanel. SQL, Jira.", "text/plain"));
+    check("text upload succeeds", txt.text.includes('"status":"success"'), txt.text.slice(-300));
+    let rs = await mine(A.id);
+    const [r1, r2] = rs;
+    check("PDF text extracted", rs.length === 2 && r1.content.includes("Karan Sharma"));
+    check("skills detected from PDF", ["Java", "React", "Node.js", "SQL", "Docker"].every((s) => r1.skills.includes(s)), r1?.skills?.join());
+    check("job areas detected", r1.tracks.includes("software") && r2.tracks.includes("product"), `${r1.tracks} / ${r2.tracks}`);
+
+    const docx = await upload(file("resume.docx", "PK fake word file content here, long enough", "application/octet-stream"));
+    check("unsupported file type rejected", docx.text.includes("Upload a PDF"));
+    const fakePdf = await upload(file("broken.pdf", "%PDF-1.4 not really a pdf", "application/pdf"));
+    check("corrupt PDF rejected cleanly", fakePdf.text.includes('"status":"error"'));
+    const third = await upload(file("third.txt", "Software engineer intern. Python, Django, PostgreSQL, Docker, AWS, Git.", "text/plain"));
+    const fourth = await upload(file("fourth.txt", "Data analyst. Python, Pandas, SQL, Tableau, Power BI, Excel.", "text/plain"));
+    check("3 resumes allowed, 4th rejected", third.text.includes('"status":"success"') && fourth.text.includes("at most 3") && (await mine(A.id)).length === 3);
+    const { error: dbLimit } = await admin.from("resumes").insert({ user_id: A.id, file_name: "x.txt", content: "x" });
+    check("database also enforces the 3-resume limit", dbLimit?.message?.includes("at most 3"), dbLimit?.message);
+
+    const profilePage = await page("/dashboard/profile", A.cookie);
+    check("profile page lists resumes + skills", profilePage.html.includes("karan-resume.pdf") && profilePage.html.includes("Node.js"));
+    check("B can't see A's resumes", !(await page("/dashboard/profile", B.cookie)).html.includes("karan-resume.pdf"));
+
+    // Resume filter on the jobs page (fixture jobs are track=software and mention React, Node.js, SQL).
+    const byPdf = await page(`/dashboard/jobs?resume=${r1.id}`, A.cookie);
+    check("resume filter keeps matching jobs + shows match chips", fixtures.every((f) => jobIdsIn(byPdf.html).includes(f.id)) && byPdf.html.includes("Resume match:"));
+    const save = await action("saveResumeFilters", "/dashboard/profile", [r2.id, ["Figma"], ["design"]], A.cookie);
+    check("editing detected skills/areas saves", save.text.includes('"ok":true') && (await mine(A.id))[1].tracks.join() === "design");
+    const byDesign = await page(`/dashboard/jobs?resume=${r2.id}`, A.cookie);
+    check("edited resume filters out non-matching jobs", !fixtures.some((f) => jobIdsIn(byDesign.html).includes(f.id)));
+    const badEdit = await action("saveResumeFilters", "/dashboard/profile", [r2.id, ["x"], ["marketing"]], A.cookie);
+    check("invalid job area rejected", badEdit.text.includes('"ok":false'));
+    const stale = await page(`/dashboard/jobs?resume=${randomUUID()}`, A.cookie);
+    check("unknown resume id ignored", stale.status === 200 && jobIdsIn(stale.html).length === allJobs.length);
+
+    const viaMcp = await mcp(token, "get_profile");
+    check("MCP get_profile returns resume text + skills", viaMcp.data?.resumes?.length === 3 && viaMcp.data.resumes[0].text.includes("Karan Sharma") && viaMcp.data.resumes[0].skills.includes("Java"));
+
+    await action("deleteResume", "/dashboard/profile", [r1.id], B.cookie);
+    await action("saveResumeFilters", "/dashboard/profile", [r1.id, ["hacked"], []], B.cookie);
+    rs = await mine(A.id);
+    check("B can't delete or edit A's resume", rs.length === 3 && !rs[0].skills.includes("hacked"));
+    const del = await action("deleteResume", "/dashboard/profile", [r1.id], A.cookie);
+    check("A deletes own resume", del.text.includes('"ok":true') && (await mine(A.id)).length === 2);
+  }
+
   console.log("\nRevoke credential (Phase 3 Server Action)");
   {
     const { data: cred } = await admin.from("connector_credentials").select("id").eq("user_id", A.id).single();
@@ -293,6 +354,8 @@ try {
   console.error("\nUnexpected error:", err instanceof Error ? err.message : err);
 } finally {
   for (const u of users) await admin.auth.admin.deleteUser(u.id);
+  const removed = await deleteFixtureJobs(admin);
+  console.log(`\nCleanup: removed ${removed} test jobs`);
   if (users.length) {
     const ids = users.map((u) => u.id);
     const { count } = await admin.from("user_jobs").select("job_id", { count: "exact", head: true }).in("user_id", ids);

@@ -53,7 +53,7 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 ## Code map
 
 - `supabase/migrations/001_initial_schema.sql` — tables, constraints, indexes, RLS, grants, signup trigger
-- `supabase/seed.sql` — 10 FICTIONAL demo jobs (`source = 'demo_seed'`), never present as real openings
+- `supabase/migrations/002_resumes.sql` — `resumes` (≤3 per user via trigger, owner-only RLS): extracted text + detected skills/tracks
 - `src/lib/supabase/client.ts` — browser client (anon key, RLS)
 - `src/lib/supabase/server.ts` — server client acting as the signed-in user (RLS applies)
 - `src/lib/supabase/admin.ts` — service-role client, `server-only`, bypasses RLS; trusted server code only
@@ -72,16 +72,19 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - `src/app/dashboard/tracker/` — Kanban board (drag-and-drop + per-card status menu, optimistic with rollback)
 - `src/app/dashboard/error.tsx` — error boundary for dashboard pages (`retry` prop)
 - `src/lib/collect/` — job collection: `sources.ts` (Greenhouse/Lever/Ashby/SmartRecruiters company boards + free aggregators Himalayas (no key) and Adzuna (only if `ADZUNA_APP_ID/KEY` set); edit to add companies), `index.ts` (fetch → India + tech/product tracks only + fresher filter: intern/graduate titles, or non-senior title with ≤1 yr experience in description / ATS entry level; 180-day max age → url_fp/ct_fp dedupe → insert → `scrape_runs` log)
+- `src/lib/resume/` — `extract.ts` (pure keyword skill dictionary → skills + tracks, `matchJob`: job fits if its track is a resume track or it mentions ≥2 resume skills), `read-file.ts` (PDF via `unpdf` / .txt, 4 MB max; file itself not stored)
+- `src/app/dashboard/profile/resumes.tsx` + `resume-actions.ts` — upload (max 3), edit detected skills/job areas, delete; jobs page `?resume=<id>|all` filter shows "Resume match" chips; MCP `get_profile` returns resumes
 - `src/app/api/refresh/route.ts` — `POST` with `Authorization: Bearer $CRON_SECRET` runs a collection
 - `.github/workflows/collect-jobs.yml` — cron every 6h (+ manual run); needs repo secrets `APP_URL`, `CRON_SECRET`
 - `scripts/test-dashboard.mjs` — functional test calling real Server Actions over HTTP (run against `next start` of the current build; action ids differ in dev)
+- `scripts/fixtures.mjs` — temporary `source = 'test_fixture'` jobs created/deleted by both live suites (tests never depend on collected jobs)
 - `scripts/test-mcp.mjs` — live end-to-end test (`npm run test:mcp -- <baseUrl>`); creates & deletes 2 temp users
 
 ## MCP rules
 
 - Tools never take `user_id`; identity comes only from the bearer token. Every query in `server.ts` must filter `.eq("user_id", userId)` (service role bypasses RLS, so this IS the boundary).
 - `submit_scores` overwrites score/notes but keeps status + user_note; omitted cover_note is preserved.
-- Jobs from `source = 'demo_seed'` are returned with `is_demo: true`; Claude is instructed never to present them as real.
+- The 10 fictional demo jobs (`source = 'demo_seed'`) and `supabase/seed.sql` were removed on 2026-12-13 at the user's request (they were confused with real listings). The `is_demo` flag/UI remain but never trigger. Don't re-add demo data.
 - `refresh_jobs` runs a collection if the last run started >30 min ago, otherwise only reports status.
 - Auth = static bearer token: works in Claude Code (`--header`). Claude.ai / Desktop custom connectors need OAuth → not supported yet.
 
@@ -112,10 +115,12 @@ Browser ──> Next.js pages (Supabase Auth) ──> view/edit jobs, scores, no
 - [x] Job collection (23 company boards + Himalayas → ~88 India fresher/intern tech+product jobs; gig/annotation/graphic-design roles excluded). Paid RapidAPI LinkedIn/Indeed APIs deliberately not used. + dedupe + GitHub Actions cron (51/51 MCP, 52/52 dashboard tests)
 - [x] MCP server + 7 tools, connector credentials, profile form, Connect Claude page (50/50 live tests; verified with MCP SDK client and Claude Code)
 - [x] Jobs dashboard, editable notes, Kanban tracker, overview stats (52/52 functional tests + 50/50 MCP regression)
-- [ ] Deploy to Vercel
+- [x] Resume upload (≤3, PDF/.txt) → keyword-detected skills/job areas as a jobs filter + in MCP get_profile
+- [x] Deployed to Vercel (career-scout-pink.vercel.app) — migration 002 must be applied before deploying resume code
 
 ## Commands
 
+- `npm test` — unit tests (collection rules + resume extraction)
 - `npm run dev` — local dev server
 - `npm run lint` — ESLint
 - `npx tsc --noEmit` — type check

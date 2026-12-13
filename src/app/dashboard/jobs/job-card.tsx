@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Building2, CalendarDays, ChevronDown, ExternalLink, Globe, MapPin } from "lucide-react";
+import { Building2, CalendarDays, ChevronDown, ExternalLink, FileCheck2, Globe, MapPin } from "lucide-react";
 import { DemoBadge, ScoreBadge } from "@/components/job-badges";
 import { formatDate, linkHost, sourceLabel } from "@/lib/format";
 import type { JobView } from "@/lib/jobs";
@@ -46,6 +46,23 @@ export function JobCard({ job }: { job: JobView }) {
               <Globe className="h-3.5 w-3.5" aria-hidden /> {sourceLabel(job.source)}
             </span>
           </p>
+
+          {job.resume_match && (
+            <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+              <FileCheck2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden />
+              {job.resume_match.length > 0 ? (
+                <>
+                  <span className="font-medium">Resume match:</span>
+                  {job.resume_match.slice(0, 8).map((s) => (
+                    <span key={s} className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-800">{s}</span>
+                  ))}
+                  {job.resume_match.length > 8 && <span>+{job.resume_match.length - 8} more</span>}
+                </>
+              ) : (
+                <span>Matches your resume&apos;s job area</span>
+              )}
+            </p>
+          )}
 
           {mine?.fit_notes && !open && (
             <p className="mt-3 line-clamp-2 text-sm text-slate-700">

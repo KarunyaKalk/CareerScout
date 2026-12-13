@@ -31,7 +31,7 @@ export const MAX_AGE_DAYS = 180;
 const TRACKS: [string, RegExp][] = [
   // Out of scope for a B.Tech CSE fresher feed: data-labelling gigs, data entry,
   // non-UX visual design and non-software engineering.
-  ["other", /\b(annotat\w*|raters?|contributors?|data entry|transcri\w*|collectors?|ai trainer|reviewer|clerk|phd|language (expert|specialist)|data collection|cad|graphic|motion|video|brand|illustrat\w*|vehicles?)\b/i],
+  ["other", /\b(annotat\w*|raters?|contributors?|data entry|transcri\w*|collectors?|ai trainer|data training|ai data quality|document review|inspection|qc analyst|reviewer|clerk|phd|language (expert|specialist)|data collection|cad|graphic|motion|video|brand|illustrat\w*|vehicles?)\b/i],
   // Non-software engineering (manufacturing, plant, project roles) is out of scope.
   ["other", /\b(project (planning|management|co-?ordination)|change management|manufacturing|production|mechanical|electrical|civil|plant|procurement|supply chain)\b/i],
   ["business", /\b(sales|account\w*|go-to-market|gtm|recruit\w*|talent|people|hr|legal|counsel|audit|tax|finance|marketing|content|writer|commission)\b/i],

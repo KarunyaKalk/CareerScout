@@ -116,3 +116,56 @@ test("htmlToText decodes Greenhouse double-encoded HTML", () => {
   assert.equal(htmlToText("&lt;p&gt;Hello &amp;amp; welcome&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Java&lt;/li&gt;&lt;/ul&gt;"), "Hello & welcome\n- Java");
   assert.equal(htmlToText(""), null);
 });
+
+// ---------------------------------------------------------------- resumes
+import { analyzeResume, cleanResumeText, extractSkills, matchJob, matchSkills } from "../src/lib/resume/extract.ts";
+
+const CSE_RESUME = `Karan Sharma — B.Tech Computer Science (2026)
+Aspiring Software Engineer. Skills: C/C++, Java, Python, JavaScript, React.js, Node.js, Express.js,
+MongoDB, MySQL, Git, Docker, REST APIs, Data Structures and Algorithms, OOPs.
+Projects: built a MERN e-commerce app; Pandas + Matplotlib analysis of IPL data.`;
+
+test("extractSkills finds CSE resume skills with aliases", () => {
+  const skills = extractSkills(CSE_RESUME);
+  for (const s of ["C", "C++", "Java", "Python", "JavaScript", "React", "Node.js", "Express", "MongoDB", "SQL", "Git", "Docker", "REST APIs", "Data Structures & Algorithms", "OOP", "Pandas", "Data Visualization"]) {
+    assert.ok(skills.includes(s), `missing ${s}`);
+  }
+});
+
+test("extractSkills avoids ambiguous false positives", () => {
+  const skills = extractSkills("I excel in teamwork. Let's go to market. The rest is history. Ready to go. HTML pages.");
+  for (const s of ["Excel", "Go", "REST APIs", "R", "C", "Machine Learning"]) assert.ok(!skills.includes(s), `false positive ${s}`);
+  assert.ok(skills.includes("HTML"));
+  assert.ok(!extractSkills("JavaScript developer").includes("Java"));
+  assert.ok(extractSkills("Advanced Excel, Power BI").includes("Excel"));
+  assert.ok(extractSkills("Golang, gRPC").includes("Go"));
+});
+
+test("analyzeResume infers job areas", () => {
+  assert.deepEqual(analyzeResume(CSE_RESUME).tracks, ["software", "data"]);
+  const pm = analyzeResume("Aspiring Associate Product Manager. Wrote PRDs, ran user interviews, A/B testing with Mixpanel, Jira.");
+  assert.ok(pm.tracks.includes("product"));
+  assert.ok(!pm.tracks.includes("design"));
+  assert.deepEqual(analyzeResume("Figma, wireframes and UI/UX case studies").tracks, ["design"]);
+});
+
+test("matchJob filters by job area or 2+ skills", () => {
+  const resume = { skills: ["React", "Node.js", "SQL"], tracks: ["software"] };
+  assert.deepEqual(matchJob({ title: "Frontend Intern", description: "Work with React and Next.js", track: "software" }, resume), ["React"]);
+  assert.deepEqual(matchJob({ title: "Data Analyst Intern", description: "SQL, Node.js scripts", track: "data" }, resume), ["Node.js", "SQL"]);
+  assert.equal(matchJob({ title: "Data Analyst Intern", description: "SQL and Tableau", track: "data" }, resume), null);
+  // User-added skills that aren't in the dictionary match as phrases.
+  assert.deepEqual(matchSkills("Experience with Solidity smart contracts", ["Solidity"]), ["Solidity"]);
+});
+
+test("cleanResumeText normalizes whitespace and caps length", () => {
+  assert.equal(cleanResumeText("  a \t b\u0000\n\n\n\n c  "), "a b\n\nc");
+  assert.equal(cleanResumeText("x".repeat(10), 5), "xxxxx");
+});
+
+test("classifyTrack excludes data-training gigs and inspection/review roles", () => {
+  for (const t of ["Ubuntu/Linux User for AI Data Training", "AI Data Quality Analyst", "Document Review Analyst (US Healthcare)", "Inspection QC Analyst, Granite"]) {
+    assert.equal(classifyTrack(t), "other", t);
+  }
+  assert.equal(classifyTrack("Junior Machine Learning Engineer"), "data");
+});
