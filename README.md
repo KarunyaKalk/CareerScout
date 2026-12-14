@@ -4,7 +4,7 @@ Job discovery, job ranking and application tracking for early-career job seekers
 
 - **Demo video:** [Watch on Loom](https://www.loom.com/share/9bece7509f4c45bf90adf62b1c68bbf1)
 - **Live app:** [career-scout-pink.vercel.app](https://career-scout-pink.vercel.app)
-
+- **Github repo:** https://github.com/KarunyaKalk/CareerScout/edit/main/README.md
 ## What it does
 
 - Collects fresher and internship jobs in India (software, data, product, design, marketing) from about 40 company career pages and several job sites. Collection runs every 2 hours.
