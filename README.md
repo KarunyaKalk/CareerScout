@@ -1,36 +1,40 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# CareerScout
 
-## Getting Started
+Job discovery, job ranking and application tracking for early-career job seekers in India.
 
-First, run the development server:
+- **Demo video:** [Watch on Loom](https://www.loom.com/share/9bece7509f4c45bf90adf62b1c68bbf1)
+- **Live app:** [career-scout-pink.vercel.app](https://career-scout-pink.vercel.app)
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+## What it does
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+- Collects fresher and internship jobs in India (software, data, product, design, marketing) from about 40 company career pages and several job sites. Collection runs every 2 hours.
+- Removes duplicate listings and marks closed ones. Closed jobs are kept, and the app asks whether you applied.
+- Lets you upload up to 3 resumes. Each resume's detected skills and job areas can be used as a jobs filter.
+- Tracks applications on a Kanban board (new → shortlisted → applied → interview → offer).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## How Claude fits in
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+The app itself has no AI: no model calls and no AI API keys. Your own Claude connects to CareerScout's MCP server and does the scoring. It reads your profile and resumes, scores each new job from 1 to 10, writes fit notes and cover notes, and saves them back. You can edit everything Claude writes in the app.
 
-## Learn More
+Set up the connection on the **Connect Claude** page in the dashboard.
 
-To learn more about Next.js, take a look at the following resources:
+| MCP tool | Purpose |
+| --- | --- |
+| `get_profile` / `save_profile` | Read or update your profile, preferences and resumes |
+| `list_new_jobs` | Jobs you haven't scored yet |
+| `submit_scores` | Save scores, fit notes and cover notes |
+| `search_jobs` | Search stored jobs |
+| `update_application` | Set application status and notes |
+| `refresh_jobs` | Start a job collection |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Tech stack
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Next.js (App Router) + TypeScript + Tailwind CSS, Supabase (Postgres, Auth, row-level security), MCP SDK (Streamable HTTP), Vercel, GitHub Actions cron.
 
-## Deploy on Vercel
+## Run locally
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+1. Copy `.env.example` to `.env.local` and fill in your Supabase values.
+2. Apply the SQL files in `supabase/migrations/` in order.
+3. Run `npm install`, then `npm run dev`.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Tests: `npm test` runs the unit tests. `npm run test:mcp -- <url>`, `npm run test:dashboard -- <url>` and `npm run test:scale -- <url>` run live end-to-end tests.
