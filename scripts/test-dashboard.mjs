@@ -140,6 +140,8 @@ try {
   // Our own temporary jobs, so the suite doesn't depend on collected listings.
   const fixtures = await createFixtureJobs(admin, 6);
   const { data: allJobs } = await admin.from("jobs").select("id, title, location, posted_date, first_seen, source");
+  // The Connect page counts open jobs only (closed jobs can't be scored any more).
+  const { count: openJobCount } = await admin.from("jobs").select("id", { count: "exact", head: true }).is("closed_at", null);
   const [j1, j2, j3] = fixtures;
 
   console.log("Pages (empty state, new user)");
@@ -153,7 +155,7 @@ try {
     const guide = await page("/dashboard/connect", A.cookie);
     check(
       "connect guide shows progress + prompt",
-      guide.status === 200 && guide.html.includes("Your progress") && guide.html.includes(`0 of ${allJobs.length} jobs scored`) &&
+      guide.status === 200 && guide.html.includes("Your progress") && guide.html.includes(`0 of ${openJobCount} jobs scored`) &&
         guide.html.includes("list_new_jobs with limit 50"),
     );
     const tracker = await page("/dashboard/tracker", A.cookie);
@@ -195,7 +197,7 @@ try {
     const ids = jobIdsIn(rel.html);
     check("relevance sort: 9, 6, 3 first", ids[0] === j1.id && ids[1] === j2.id && ids[2] === j3.id, ids.slice(0, 3).join(","));
     const guide = await page("/dashboard/connect", A.cookie);
-    check("connect guide counts scored jobs", guide.html.includes(`3 of ${allJobs.length} jobs scored`) && guide.html.includes("Send the step 5 message again"));
+    check("connect guide counts scored jobs", guide.html.includes(`3 of ${openJobCount} jobs scored`) && guide.html.includes("Send the step 5 message again"));
     check("Claude fit notes displayed", rel.html.includes("Claude fit note one."));
     check("apply link + Apply now button shown", rel.html.includes(j1.apply_link) && rel.html.includes("Apply now"));
 

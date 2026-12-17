@@ -72,7 +72,8 @@ async function JobsResults({ searchParams }: { searchParams: Promise<SearchParam
   }
   const filtered = Boolean(filters.role || filters.location || filters.minScore || filters.status || filters.track || filters.resume);
   const view = filters.view ?? "jobs";
-  const unscored = jobs.filter((j) => j.mine?.score == null).length;
+  // Closed jobs are never offered to Claude (list_new_jobs skips them), so they don't count as unscored.
+  const unscored = jobs.filter((j) => j.mine?.score == null && !j.closed_at).length;
   const demoCount = jobs.filter((j) => j.is_demo).length;
 
   return (

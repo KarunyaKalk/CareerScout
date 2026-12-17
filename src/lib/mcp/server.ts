@@ -488,19 +488,23 @@ export function createMcpServer(userId: string) {
           collection = { ran_now: false, reason: "Collected less than 30 minutes ago.", last_run: lastRun };
         }
 
-        const [{ count: totalJobs, error: jobsError }, { count: scoredCount, error: scoredError }] = await Promise.all([
+        // Unscored = open jobs minus the open jobs this user scored (list_new_jobs skips closed jobs).
+        const [jobsRes, openRes, scoredRes] = await Promise.all([
           db.from("jobs").select("id", { count: "exact", head: true }),
+          db.from("jobs").select("id", { count: "exact", head: true }).is("closed_at", null),
           db
             .from("user_jobs")
-            .select("job_id", { count: "exact", head: true })
+            .select("job_id, jobs!inner(closed_at)", { count: "exact", head: true })
             .eq("user_id", userId)
-            .not("scored_at", "is", null),
+            .not("scored_at", "is", null)
+            .is("jobs.closed_at", null),
         ]);
-        if (jobsError || scoredError) throw new Error("status query failed");
+        if (jobsRes.error || openRes.error || scoredRes.error) throw new Error("status query failed");
         return ok({
           collection,
-          total_jobs: totalJobs ?? 0,
-          unscored_for_you: Math.max(0, (totalJobs ?? 0) - (scoredCount ?? 0)),
+          total_jobs: jobsRes.count ?? 0,
+          open_jobs: openRes.count ?? 0,
+          unscored_for_you: Math.max(0, (openRes.count ?? 0) - (scoredRes.count ?? 0)),
         });
       }),
   );
