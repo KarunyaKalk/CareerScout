@@ -250,12 +250,15 @@ export async function getDashboardStats(userId: string): Promise<DashboardStats>
   const byStatus = Object.fromEntries(APPLICATION_STATUSES.map((s) => [s, 0])) as Record<ApplicationStatus, number>;
   for (const job of tracked) byStatus[job.mine!.status]++;
 
+  // "Scored" and top matches count open jobs only, so they compare with totalJobs (open jobs).
+  // Status counts keep closed jobs: an application still counts after the posting closes.
+  const openScored = tracked.filter((j) => j.mine?.score != null && !j.closed_at);
   return {
     totalJobs: count ?? 0,
-    scored: tracked.filter((j) => j.mine?.score != null).length,
+    scored: openScored.length,
     byStatus,
     topMatches: sortJobs(
-      tracked.filter((j) => j.mine?.score != null && !["rejected", "archived"].includes(j.mine.status)),
+      openScored.filter((j) => !["rejected", "archived"].includes(j.mine!.status)),
       "relevance",
     ).slice(0, 5),
   };

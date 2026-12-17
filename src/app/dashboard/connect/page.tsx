@@ -125,7 +125,7 @@ export default function ConnectPage() {
         <p className="text-sm text-slate-600">
           Refresh the Jobs page: each job now has a score, best matches first. Open <strong>Details &amp; notes</strong>{" "}
           to read and edit Claude&apos;s reasoning and cover note. Run step 5 again any time new jobs arrive (we collect
-          new jobs every 6 hours).
+          new jobs every 2 hours).
         </p>
         <Link
           href="/dashboard/jobs"
@@ -168,8 +168,14 @@ async function Progress() {
   const [profileRes, resumesRes, jobsRes, scoredRes, credentials] = await Promise.all([
     supabase.from("profiles").select("target_roles, skills, resume_summary").eq("user_id", user.id).maybeSingle(),
     supabase.from("resumes").select("id", { count: "exact", head: true }).eq("user_id", user.id),
-    supabase.from("jobs").select("id", { count: "exact", head: true }),
-    supabase.from("user_jobs").select("job_id", { count: "exact", head: true }).eq("user_id", user.id).not("score", "is", null),
+    // Open jobs only on both sides, so closed jobs never stop progress reaching 100%.
+    supabase.from("jobs").select("id", { count: "exact", head: true }).is("closed_at", null),
+    supabase
+      .from("user_jobs")
+      .select("job_id, jobs!inner(closed_at)", { count: "exact", head: true })
+      .eq("user_id", user.id)
+      .not("score", "is", null)
+      .is("jobs.closed_at", null),
     listConnectorTokens(user.id),
   ]);
 
